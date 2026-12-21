@@ -224,6 +224,9 @@ export class Gateway {
     }
     if (host === this.config.host) return this.management(request, response, url);
     const store = this.registry.byDomain(host);
+    if (store && request.method === 'GET' && url.pathname === '/healthz') {
+      return send(response, 200, { ok: true });
+    }
     // The proxy's certificate question and a health probe arrive on a local address, not the
     // gateway's host name. The question still needs its key.
     if (
@@ -248,6 +251,13 @@ export class Gateway {
     const ip = this.address(request);
 
     if (method === 'GET' && url.pathname === '/healthz') return send(response, 200, { ok: true });
+    if (method === 'GET' && url.pathname === '/') {
+      return send(response, 200, {
+        ok: true,
+        service: 'ordering_gateway',
+        message: 'Open your verified store domain to view the customer menu.',
+      });
+    }
 
     if (method === 'GET' && url.pathname === '/v1/tls/allow') {
       const key = url.searchParams.get('key') ?? '';

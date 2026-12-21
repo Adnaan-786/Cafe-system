@@ -446,6 +446,9 @@ async function main() {
 
   let result = await gw('GET', '/healthz');
   assertEqualOrThrow(result.status, 200, 'the gateway answers');
+  result = await gw('GET', '/');
+  assertEqualOrThrow(result.status, 200, 'the gateway root shows a useful status');
+  assertEqualOrThrow(result.body.service, 'ordering_gateway', 'the root identifies the gateway');
   assertEqualOrThrow(
     (await request(port, 'GET', '/healthz', { host: 'unknown.example' })).status,
     404,
@@ -655,6 +658,11 @@ async function main() {
   );
 
   // A store domain serves only its own public paths.
+  assertEqualOrThrow(
+    (await asStore('GET', '/healthz')).status,
+    200,
+    'Render can probe a verified store domain',
+  );
   assertEqualOrThrow(
     (await asStore('GET', '/v1/pos/status', asPos(enrolled.credential))).status,
     404,
