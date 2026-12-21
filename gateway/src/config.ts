@@ -44,7 +44,7 @@ function defaultSiteDir(): string {
 export const MIN_SECRET_LENGTH = 24;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
-  const host = (env.GATEWAY_HOST ?? '').trim().toLowerCase();
+  const host = (env.GATEWAY_HOST ?? env.RENDER_EXTERNAL_HOSTNAME ?? '').trim().toLowerCase();
   if (!host || /[/:\s]/.test(host)) {
     throw new Error('GATEWAY_HOST must be the gateway host name, for example gateway.example.com');
   }

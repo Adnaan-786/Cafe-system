@@ -407,6 +407,11 @@ async function main() {
     'gateway uses the hosting platform port',
   );
   assertEqualOrThrow(
+    loadConfig({ RENDER_EXTERNAL_HOSTNAME: 'my-gateway.onrender.com' }).host,
+    'my-gateway.onrender.com',
+    'gateway uses the Render hostname when no host is configured',
+  );
+  assertEqualOrThrow(
     loadConfig({ GATEWAY_HOST: 'gw.example.test', PORT: '10000', GATEWAY_PORT: '8787' }).port,
     8787,
     'explicit gateway port takes precedence',

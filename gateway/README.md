@@ -53,7 +53,7 @@ token to store owners as their setup code; anyone who holds it can enroll or tak
 
 | Variable | Meaning |
 | --- | --- |
-| `GATEWAY_HOST` | The gateway's own host name. Required. Store domains CNAME to it. |
+| `GATEWAY_HOST` | The gateway's own host name. Required except on Render, where `RENDER_EXTERNAL_HOSTNAME` supplies it. Store domains CNAME to it. |
 | `GATEWAY_PORT` | Port to listen on. Defaults to `PORT` when set by the host, then `8787`. |
 | `GATEWAY_BIND` | Address to listen on. Default `127.0.0.1`, for a proxy on the same machine. |
 | `GATEWAY_DATA_DIR` | Where `stores.json` and transient pending webhook spool files (`webhooks/<store id>/`) live. Default `./data`. Keep it private. |

@@ -98,28 +98,48 @@ instead of the default.
 
 ## Render Free with external PostgreSQL
 
-The repository's [`render.yaml`](../../render.yaml) runs the gateway as a Free Render web service.
-Its build starts from the repository root because `gateway/` imports code from `shared/`. The
-Blueprint reads Render's assigned `onrender.com` host, listens on `0.0.0.0` and Render's `PORT`,
-and requires an external PostgreSQL connection string. It creates the gateway tables on startup.
-Do not deploy the desktop app, its local API, KDS, or demo server as the web service.
+Create a **Web Service** manually in Render. Deploy only `gateway/`; the desktop app, its local API,
+KDS and demo server remain on the café computer. The gateway needs the repository's `shared/` code
+at build time, so leave Render's **Root Directory** empty. The gateway creates its PostgreSQL tables
+at startup.
 
 1. Create an external PostgreSQL database, such as [Neon Free](https://neon.com/docs/introduction/plans).
    In Neon's **Connect** panel, turn **Connection pooling** off and copy the direct TLS connection
    string ([Neon connection guide](https://neon.com/docs/connect/connection-pooling)). This database
    stores gateway enrollment and pending webhooks, not café orders. Keep the string secret.
-2. In Render, choose **New → Blueprint**, connect this repository, select the branch containing
-   `render.yaml`, and leave the Blueprint path at its default. Enter the database string as
-   `GATEWAY_DATABASE_URL`. Generate a setup code with `openssl rand -hex 24` and enter it as
-   `GATEWAY_ENROLLMENT_TOKEN`. Keep both values in Render's environment settings, not in Git.
-   The Blueprint does not provision Render Postgres.
-3. Wait for `https://<service>.onrender.com/healthz` to return `{"ok":true}`. In the POS, enter
+2. In Render, choose **New → Web Service**, connect this repository and select `main`. Set the runtime
+   to **Node**, the instance type to **Free**, and the root directory to the repository root (blank).
+   Use these commands and health check:
+
+   | Setting | Value |
+   | --- | --- |
+   | Build Command | `cd gateway && npm ci && npm run build` |
+   | Start Command | `cd gateway && npm start` |
+   | Health Check Path | `/healthz` |
+
+3. Before deploying, add the following variables in Render's **Environment** page. Generate the
+   setup code with `openssl rand -hex 24`. Render provides `PORT` and `RENDER_EXTERNAL_HOSTNAME`; do
+   not set `GATEWAY_PORT` or `GATEWAY_HOST` for its default `onrender.com` address.
+
+   | Key | Value |
+   | --- | --- |
+   | `NODE_VERSION` | `22.22.0` |
+   | `GATEWAY_BIND` | `0.0.0.0` |
+   | `GATEWAY_TRUST_PROXY` | `true` |
+   | `GATEWAY_REQUIRE_DATABASE` | `true` |
+   | `GATEWAY_DATABASE_URL` | The direct TLS PostgreSQL connection string from step 1 |
+   | `GATEWAY_ENROLLMENT_TOKEN` | The random setup code |
+
+   Render can also **Import from .env** on that page. If using this option, create the `.env` file
+   locally with the keys above, replace the two secret values, import it, and keep it out of Git.
+   The repository ignores `.env` files; no `.env` file is required at runtime on Render.
+4. Deploy and wait for `https://<service>.onrender.com/healthz` to return `{"ok":true}`. In the POS, enter
    `https://<service>.onrender.com` in Settings → Online ordering and use the setup code to enroll.
-4. For a customer's `order.example.com`, add that exact domain to the Render web service. Create the
+5. For a customer's `order.example.com`, add that exact domain to the Render web service. Create the
    CNAME and `_flo-verify` TXT records shown by the POS. Verify the custom domain in Render and wait
    for its certificate, then choose **Verify** in the POS. Render must route the domain before the
    gateway's own DNS and TLS checks can succeed.
-5. Submit a real test order from the store domain while the POS is online. Confirm it appears in the
+6. Submit a real test order from the store domain while the POS is online. Confirm it appears in the
    POS and survives a gateway redeploy. Keep online payments off until their provider credentials
    and webhook delivery have been tested with that provider.
 
