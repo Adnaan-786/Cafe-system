@@ -401,9 +401,21 @@ async function main() {
     GATEWAY_ENROLLMENT_TOKEN: SETUP_CODE,
     GATEWAY_TLS_ASK_KEY: ASK_KEY,
   });
+  assertEqualOrThrow(
+    loadConfig({ GATEWAY_HOST: 'gw.example.test', PORT: '10000' }).port,
+    10000,
+    'gateway uses the hosting platform port',
+  );
+  assertEqualOrThrow(
+    loadConfig({ GATEWAY_HOST: 'gw.example.test', PORT: '10000', GATEWAY_PORT: '8787' }).port,
+    8787,
+    'explicit gateway port takes precedence',
+  );
   for (const bad of [
     { GATEWAY_HOST: '' },
     { GATEWAY_HOST: 'a.com', GATEWAY_PORT: '99999' },
+    { GATEWAY_HOST: 'a.com', PORT: '99999' },
+    { GATEWAY_HOST: 'a.com', GATEWAY_REQUIRE_DATABASE: 'true' },
     { GATEWAY_HOST: 'a.com', GATEWAY_ENROLLMENT_TOKEN: 'short' },
     { GATEWAY_HOST: 'a.com', GATEWAY_TLS_ASK_KEY: 'short' },
   ]) {

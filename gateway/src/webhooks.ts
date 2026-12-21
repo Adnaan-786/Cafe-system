@@ -29,12 +29,19 @@ export type QueuedWebhook = {
 
 type Stored = { file: string; bytes: number; webhook: QueuedWebhook };
 
+export type WebhookPersistence = {
+  load(): Promise<{ key: string; storeId: string; bytes: number; webhook: QueuedWebhook }[]>;
+  insert(storeId: string, webhook: QueuedWebhook, bytes: number): Promise<string>;
+  remove(key: string): Promise<void>;
+  removeStore(storeId: string): Promise<void>;
+};
+
 /** Delivers a webhook to the POS: true once the POS answered definitively, false to try again. */
 export type WebhookForwarder = (storeId: string, webhook: QueuedWebhook) => Promise<boolean>;
 
 /**
- * Provider webhooks held for a POS that may be offline. Each one is a file written before the
- * provider is answered, and is removed only after the POS replied definitively.
+ * Provider webhooks held for a POS that may be offline. Each one is persisted before the provider
+ * is answered, and is removed only after the POS replied definitively.
  */
 export class WebhookRelay {
   private readonly queues = new Map<string, Stored[]>();
@@ -42,16 +49,39 @@ export class WebhookRelay {
   private readonly counts = new Map<string, number>();
   private total = 0;
   private sequence = 0;
+  private pendingWrites: Promise<void> = Promise.resolve();
+
+  private queueWrite<T>(write: () => Promise<T>): Promise<T> {
+    const run = this.pendingWrites.then(write);
+    this.pendingWrites = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   constructor(
     private readonly dir: string,
     private readonly connected: (storeId: string) => boolean,
     private readonly forward: WebhookForwarder,
     private readonly clock: () => number = Date.now,
+    private readonly persistence?: WebhookPersistence,
   ) {
+    if (persistence) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) this.load(entry.name);
+    }
+  }
+
+  async initialize(): Promise<void> {
+    if (!this.persistence) return;
+    for (const entry of await this.persistence.load()) {
+      const queue = this.queues.get(entry.storeId) ?? [];
+      queue.push({ file: entry.key, bytes: entry.bytes, webhook: entry.webhook });
+      this.queues.set(entry.storeId, queue);
+      this.counts.set(entry.storeId, this.stored(entry.storeId) + entry.bytes);
+      this.total += entry.bytes;
     }
   }
 
@@ -92,8 +122,23 @@ export class WebhookRelay {
   }
 
   /** Stores a webhook durably. False when it does not fit or could not be written. */
-  accept(storeId: string, webhook: QueuedWebhook): boolean {
+  accept(storeId: string, webhook: QueuedWebhook): boolean | Promise<boolean> {
     const text = JSON.stringify(webhook);
+    if (this.persistence) {
+      return this.queueWrite(async () => {
+        if (!this.hasRoom(storeId) || this.stored(storeId) + text.length > STORE_BYTES)
+          return false;
+        if (this.total + text.length > GLOBAL_BYTES) return false;
+        let key: string;
+        try {
+          key = await this.persistence!.insert(storeId, webhook, text.length);
+        } catch {
+          return false;
+        }
+        this.add(storeId, { file: key, bytes: text.length, webhook });
+        return true;
+      });
+    }
     if (!this.hasRoom(storeId) || this.stored(storeId) + text.length > STORE_BYTES) return false;
     if (this.total + text.length > GLOBAL_BYTES) return false;
     const folder = path.join(this.dir, storeId);
@@ -109,20 +154,34 @@ export class WebhookRelay {
       fs.rmSync(`${file}.tmp`, { force: true });
       return false;
     }
-    const queue = this.queues.get(storeId) ?? [];
-    queue.push({ file, bytes: text.length, webhook });
-    this.queues.set(storeId, queue);
-    this.counts.set(storeId, this.stored(storeId) + text.length);
-    this.total += text.length;
+    this.add(storeId, { file, bytes: text.length, webhook });
     return true;
   }
 
-  private remove(storeId: string, entry: Stored): void {
+  private add(storeId: string, entry: Stored): void {
+    const queue = this.queues.get(storeId) ?? [];
+    queue.push(entry);
+    this.queues.set(storeId, queue);
+    this.counts.set(storeId, this.stored(storeId) + entry.bytes);
+    this.total += entry.bytes;
+  }
+
+  private remove(storeId: string, entry: Stored): void | Promise<void> {
+    if (this.persistence) {
+      return this.queueWrite(async () => {
+        await this.persistence!.remove(entry.file);
+        this.removeLoaded(storeId, entry);
+      });
+    }
+    fs.rmSync(entry.file, { force: true });
+    this.removeLoaded(storeId, entry);
+  }
+
+  private removeLoaded(storeId: string, entry: Stored): void {
     const queue = this.queues.get(storeId);
     const index = queue?.indexOf(entry) ?? -1;
     if (!queue || index < 0) return;
     queue.splice(index, 1);
-    fs.rmSync(entry.file, { force: true });
     const remaining = Math.max(0, this.stored(storeId) - entry.bytes);
     if (queue.length === 0) {
       this.queues.delete(storeId);
@@ -133,14 +192,30 @@ export class WebhookRelay {
     this.total = Math.max(0, this.total - entry.bytes);
   }
 
-  forget(storeId: string): void {
+  forget(storeId: string): void | Promise<void> {
+    if (this.persistence) {
+      return this.queueWrite(async () => {
+        await this.persistence!.removeStore(storeId);
+        for (const entry of [...(this.queues.get(storeId) ?? [])])
+          this.removeLoaded(storeId, entry);
+      });
+    }
     for (const entry of [...(this.queues.get(storeId) ?? [])]) this.remove(storeId, entry);
     this.counts.delete(storeId);
     fs.rmSync(path.join(this.dir, storeId), { recursive: true, force: true });
   }
 
   /** Drops expired webhooks across all queues, including offline stores. */
-  pruneExpired(now = this.clock()): void {
+  pruneExpired(now = this.clock()): void | Promise<void> {
+    if (this.persistence) {
+      return (async () => {
+        for (const [storeId, queue] of [...this.queues.entries()]) {
+          for (const entry of [...queue]) {
+            if (now - entry.webhook.queuedAt > WEBHOOK_TTL_MS) await this.remove(storeId, entry);
+          }
+        }
+      })();
+    }
     for (const [storeId, queue] of [...this.queues.entries()]) {
       for (const entry of [...queue]) {
         if (now - entry.webhook.queuedAt > WEBHOOK_TTL_MS) this.remove(storeId, entry);
@@ -152,7 +227,14 @@ export class WebhookRelay {
   }
 
   /** Removes spooled queues belonging to stores no longer in the active registry. */
-  pruneOrphans(knownStoreIds: ReadonlySet<string>): void {
+  pruneOrphans(knownStoreIds: ReadonlySet<string>): void | Promise<void> {
+    if (this.persistence) {
+      return (async () => {
+        for (const storeId of [...this.queues.keys()]) {
+          if (!knownStoreIds.has(storeId)) await this.forget(storeId);
+        }
+      })();
+    }
     for (const storeId of [...this.queues.keys()]) {
       if (!knownStoreIds.has(storeId)) this.forget(storeId);
     }
@@ -177,12 +259,20 @@ export class WebhookRelay {
       const head = this.queues.get(storeId)?.[0];
       if (!head) return;
       if (this.clock() - head.webhook.queuedAt > WEBHOOK_TTL_MS) {
-        this.remove(storeId, head);
+        try {
+          await this.remove(storeId, head);
+        } catch {
+          return;
+        }
         continue;
       }
       const definitive = await this.forward(storeId, head.webhook).catch(() => false);
       if (!definitive) return;
-      this.remove(storeId, head);
+      try {
+        await this.remove(storeId, head);
+      } catch {
+        return;
+      }
     }
   }
 }

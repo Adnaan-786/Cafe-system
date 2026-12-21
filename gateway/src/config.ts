@@ -9,6 +9,8 @@ export type GatewayConfig = {
   port: number;
   bind: string;
   dataDir: string;
+  /** External PostgreSQL storage for enrollment and queued webhooks. */
+  databaseUrl: string;
   /** Lets an operator enroll a store. Empty disables enrollment. */
   enrollmentToken: string;
   /** Secret the TLS proxy presents when it asks whether to issue a certificate. */
@@ -46,7 +48,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   if (!host || /[/:\s]/.test(host)) {
     throw new Error('GATEWAY_HOST must be the gateway host name, for example gateway.example.com');
   }
-  const port = Number(env.GATEWAY_PORT ?? 8787);
+  if (env.GATEWAY_REQUIRE_DATABASE === 'true' && !env.GATEWAY_DATABASE_URL) {
+    throw new Error('GATEWAY_DATABASE_URL is required by this deployment');
+  }
+  const port = Number(env.GATEWAY_PORT ?? env.PORT ?? 8787);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('GATEWAY_PORT must be a port number');
   }
@@ -88,6 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     port,
     bind: env.GATEWAY_BIND ?? '127.0.0.1',
     dataDir: path.resolve(env.GATEWAY_DATA_DIR ?? './data'),
+    databaseUrl: env.GATEWAY_DATABASE_URL ?? '',
     enrollmentToken,
     tlsAskKey,
     trustProxy: env.GATEWAY_TRUST_PROXY === 'true',

@@ -750,6 +750,106 @@ async function main() {
   );
   fs.rmSync(webhookDir, { recursive: true, force: true });
 
+  // External storage survives a gateway restart without carrying over local files.
+  let storedRegistry = { stores: [] as any[] };
+  let storedWebhooks: Array<{ key: string; storeId: string; webhook: any; bytes: number }> = [];
+  const storePersistence = {
+    load: async () => structuredClone(storedRegistry),
+    save: async (data: any) => {
+      storedRegistry = structuredClone(data);
+    },
+  };
+  const webhookPersistence = {
+    load: async () => structuredClone(storedWebhooks),
+    insert: async (storeId: string, webhook: any, bytes: number) => {
+      const key = String(storedWebhooks.length + 1);
+      storedWebhooks.push({ key, storeId, webhook: structuredClone(webhook), bytes });
+      return key;
+    },
+    remove: async (key: string) => {
+      storedWebhooks = storedWebhooks.filter((entry) => entry.key !== key);
+    },
+    removeStore: async (storeId: string) => {
+      storedWebhooks = storedWebhooks.filter((entry) => entry.storeId !== storeId);
+    },
+  };
+  const externalConfig = loadConfig({
+    GATEWAY_HOST: '127.0.0.1',
+    GATEWAY_PORT: '0',
+    GATEWAY_OPEN_ENROLLMENT: 'true',
+    GATEWAY_FREE_DOMAIN: FREE,
+  });
+  const externalGateway = async () =>
+    new Gateway(externalConfig, {
+      registry: await StoreRegistry.fromPersistence(storePersistence),
+      webhookPersistence,
+      resolver,
+      tlsProbe: async () => true,
+    });
+  let durableGateway = await externalGateway();
+  let durablePort = await durableGateway.listen();
+  const durableEnrollment = await request(durablePort, 'POST', '/v1/enroll', {
+    body: { name: 'Persistent Café' },
+  });
+  assertEqualOrThrow(durableEnrollment.status, 201, 'external registry accepts enrollment');
+  const durableStoreId = durableEnrollment.body.store_id as string;
+  const durableDomain = durableEnrollment.body.domain as string;
+  const queued = await request(durablePort, 'POST', `/webhooks/stripe/${durableStoreId}`, {
+    host: durableDomain,
+    body: { id: 'evt_persist' },
+  });
+  assertEqualOrThrow(queued.status, 202, 'external webhook is durably accepted');
+  await durableGateway.close();
+  durableGateway = await externalGateway();
+  durablePort = await durableGateway.listen();
+  try {
+    const status = await request(durablePort, 'GET', '/v1/pos/status', {
+      headers: { Authorization: `Bearer ${durableEnrollment.body.credential}` },
+    });
+    assertEqualOrThrow(status.status, 200, 'enrollment credential survives gateway restart');
+    assertEqualOrThrow(
+      durableGateway.webhooks.pending(durableStoreId),
+      1,
+      'webhook survives restart',
+    );
+  } finally {
+    await durableGateway.close();
+  }
+  const failingGateway = new Gateway(externalConfig, {
+    registry: await StoreRegistry.fromPersistence({
+      ...storePersistence,
+      save: async () => {
+        throw new Error('database unavailable');
+      },
+    }),
+    webhookPersistence: {
+      ...webhookPersistence,
+      insert: async () => {
+        throw new Error('database unavailable');
+      },
+    },
+    resolver,
+    tlsProbe: async () => true,
+  });
+  const failingPort = await failingGateway.listen();
+  try {
+    const refusedEnrollment = await request(failingPort, 'POST', '/v1/enroll', {
+      body: { name: 'Unstored Café' },
+    });
+    assertEqualOrThrow(refusedEnrollment.status, 500, 'failed registry write refuses enrollment');
+    assertEqualOrThrow(storedRegistry.stores.length, 1, 'failed enrollment is not persisted');
+    const refusedWebhook = await request(
+      failingPort,
+      'POST',
+      `/webhooks/stripe/${durableStoreId}`,
+      { host: durableDomain, body: { id: 'evt_unstored' } },
+    );
+    assertEqualOrThrow(refusedWebhook.status, 503, 'failed webhook write is not acknowledged');
+    assertEqualOrThrow(storedWebhooks.length, 1, 'failed webhook is not persisted');
+  } finally {
+    await failingGateway.close();
+  }
+
   // Domain verification rejects mixed public+private A/AAAA records and blocks non-public TLS probe targets.
   {
     const cfg = loadConfig({

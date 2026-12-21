@@ -25,6 +25,11 @@ export type StoreRecord = {
 
 type Data = { stores: StoreRecord[] };
 
+export type StorePersistence = {
+  load(): Promise<Data>;
+  save(data: Data): Promise<void>;
+};
+
 const FILE = 'stores.json';
 const CREDENTIAL = /^flo_gw_([a-f0-9]{16})_([A-Za-z0-9_-]{32,64})$/;
 export const PENDING_CLAIM_TTL_MS = 24 * 3_600_000;
@@ -33,27 +38,60 @@ function digest(secret: string): Buffer {
   return createHash('sha256').update(secret).digest();
 }
 
-/** The stores this gateway serves. A small file, written whole and replaced atomically. */
+/** The stores this gateway serves, saved atomically to a file or external database. */
 export class StoreRegistry {
   private data: Data = { stores: [] };
   private readonly file: string;
+  private pending: Promise<void> = Promise.resolve();
 
   constructor(
     dataDir: string,
     private readonly clock: () => number = Date.now,
+    private readonly persistence?: StorePersistence,
   ) {
-    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     this.file = path.join(dataDir, FILE);
-    if (fs.existsSync(this.file)) {
-      const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Data;
-      if (Array.isArray(parsed.stores)) this.data = parsed;
+    if (!persistence) {
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      if (fs.existsSync(this.file)) {
+        const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Data;
+        if (Array.isArray(parsed.stores)) this.data = parsed;
+      }
     }
+  }
+
+  static async fromPersistence(
+    persistence: StorePersistence,
+    clock: () => number = Date.now,
+  ): Promise<StoreRegistry> {
+    const registry = new StoreRegistry('', clock, persistence);
+    registry.data = await persistence.load();
+    return registry;
   }
 
   private save(): void {
     const temp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(this.data), { mode: 0o600 });
     fs.renameSync(temp, this.file);
+  }
+
+  private mutate<T>(apply: (data: Data) => T): T | Promise<T> {
+    if (!this.persistence) {
+      const result = apply(this.data);
+      this.save();
+      return result;
+    }
+    const run = this.pending.then(async () => {
+      const next = structuredClone(this.data);
+      const result = apply(next);
+      await this.persistence!.save(next);
+      this.data = next;
+      return result;
+    });
+    this.pending = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   all(): readonly StoreRecord[] {
@@ -73,12 +111,14 @@ export class StoreRegistry {
     return record.plan ?? 'paid';
   }
 
-  setPlan(id: string, plan: GatewayPlan): boolean {
-    const record = this.byId(id);
-    if (!record) return false;
-    record.plan = plan;
-    this.save();
-    return true;
+  setPlan(id: string, plan: GatewayPlan): boolean | Promise<boolean> {
+    if (!this.byId(id)) return false;
+    return this.mutate((data) => {
+      const record = data.stores.find((store) => store.id === id);
+      if (!record) return false;
+      record.plan = plan;
+      return true;
+    });
   }
 
   isVerified(record: StoreRecord): boolean {
@@ -101,7 +141,7 @@ export class StoreRegistry {
   }
 
   /** Drops never-verified free claims older than PENDING_CLAIM_TTL_MS and returns removed ids. */
-  pruneExpired(): string[] {
+  pruneExpired(): string[] | Promise<string[]> {
     const now = this.clock();
     const removed: string[] = [];
     const kept: StoreRecord[] = [];
@@ -113,18 +153,21 @@ export class StoreRegistry {
       if (expired) removed.push(store.id);
       else kept.push(store);
     }
-    if (removed.length > 0) {
-      this.data.stores = kept;
-      this.save();
-    }
-    return removed;
+    if (removed.length === 0) return removed;
+    return this.mutate((data) => {
+      data.stores = data.stores.filter((store) => !removed.includes(store.id));
+      return removed;
+    });
   }
 
   /** Enrolls a store; `replace` overrides an existing enrollment, `verified` marks operator-owned names live. */
   enroll(
     domain: string,
     options: { plan: GatewayPlan; replace: boolean; verified?: boolean },
-  ): { record: StoreRecord; credential: string } | null {
+  ):
+    | { record: StoreRecord; credential: string }
+    | null
+    | Promise<{ record: StoreRecord; credential: string } | null> {
     if (!options.replace && this.byDomain(domain)) return null;
     const id = randomBytes(8).toString('hex');
     const secret = randomBytes(32).toString('base64url');
@@ -142,33 +185,38 @@ export class StoreRegistry {
       created_at: now,
       verified_at: options.verified ? now : null,
     };
-    this.data.stores = this.data.stores.filter((store) => store.domain !== domain);
-    this.data.stores.push(record);
-    this.save();
-    return { record, credential: `${GATEWAY_CREDENTIAL_PREFIX}${id}_${secret}` };
+    return this.mutate((data) => {
+      if (!options.replace && data.stores.some((store) => store.domain === domain)) return null;
+      data.stores = data.stores.filter((store) => store.domain !== domain);
+      data.stores.push(record);
+      return { record, credential: `${GATEWAY_CREDENTIAL_PREFIX}${id}_${secret}` };
+    });
   }
 
   update(
     id: string,
     patch: Partial<Pick<StoreRecord, 'dns' | 'tls' | 'checked_at' | 'detail' | 'verified_at'>>,
-  ) {
-    const record = this.byId(id);
-    if (!record) return;
-    const wasVerified = this.isVerified(record);
-    Object.assign(record, patch);
-    if ((patch.dns === 'ok' || wasVerified) && !record.verified_at) {
-      record.verified_at =
-        patch.checked_at ?? record.checked_at ?? new Date(this.clock()).toISOString();
-    }
-    this.save();
+  ): void | Promise<void> {
+    if (!this.byId(id)) return;
+    return this.mutate((data) => {
+      const record = data.stores.find((store) => store.id === id);
+      if (!record) return;
+      const wasVerified = this.isVerified(record);
+      Object.assign(record, patch);
+      if ((patch.dns === 'ok' || wasVerified) && !record.verified_at) {
+        record.verified_at =
+          patch.checked_at ?? record.checked_at ?? new Date(this.clock()).toISOString();
+      }
+    });
   }
 
-  remove(id: string): boolean {
-    const before = this.data.stores.length;
-    this.data.stores = this.data.stores.filter((store) => store.id !== id);
-    if (this.data.stores.length === before) return false;
-    this.save();
-    return true;
+  remove(id: string): boolean | Promise<boolean> {
+    if (!this.byId(id)) return false;
+    return this.mutate((data) => {
+      const before = data.stores.length;
+      data.stores = data.stores.filter((store) => store.id !== id);
+      return data.stores.length !== before;
+    });
   }
 
   /** The store a credential belongs to. The comparison does not depend on how much matches. */

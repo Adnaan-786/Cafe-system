@@ -31,7 +31,12 @@ import { Hub, RequestFailed } from './hub';
 import { RateLimiter, clientAddress } from './limits';
 import { PublicSite } from './public';
 import { StoreRegistry, dnsInstructions, type StoreRecord } from './store';
-import { WEBHOOK_MAX_BODY_BYTES, WebhookRelay, isKnownWebhookProvider } from './webhooks';
+import {
+  WEBHOOK_MAX_BODY_BYTES,
+  WebhookRelay,
+  isKnownWebhookProvider,
+  type WebhookPersistence,
+} from './webhooks';
 
 export const INTEGRATION_API_PREFIX = '/api/integrations/v1/';
 const API_KEY_HEADER = /^Bearer flo_ik_[A-Za-z0-9_-]{8,200}$/;
@@ -42,6 +47,8 @@ const VERIFY_INTERVAL_MS = 10_000;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 export type GatewayDeps = {
+  registry?: StoreRegistry;
+  webhookPersistence?: WebhookPersistence;
   resolver?: Resolver;
   tlsProbe?: TlsProbe;
   /** How soon a store may ask for another domain check. */
@@ -95,7 +102,7 @@ export class Gateway {
     deps: GatewayDeps = {},
   ) {
     this.clock = deps.clock ?? Date.now;
-    this.registry = new StoreRegistry(config.dataDir, this.clock);
+    this.registry = deps.registry ?? new StoreRegistry(config.dataDir, this.clock);
     this.hub = new Hub(this.clock);
     this.webhooks = new WebhookRelay(
       path.join(config.dataDir, 'webhooks'),
@@ -106,9 +113,8 @@ export class Gateway {
         return Boolean(reply?.ok) || (status >= 400 && status < 500);
       },
       this.clock,
+      deps.webhookPersistence,
     );
-    this.webhooks.pruneOrphans(new Set(this.registry.all().map((store) => store.id)));
-    this.webhooks.pruneExpired();
     this.freeRequests = new RateLimiter(config.freeRequestsPerMinute, 60_000);
     this.site = new PublicSite(this.hub, config.siteDir, this.clock, {
       ordersPerMinute: deps.ordersPerMinute,
@@ -126,11 +132,18 @@ export class Gateway {
     this.server.on('upgrade', (request, socket) => this.upgrade(request, socket));
   }
 
-  listen(): Promise<number> {
+  async listen(): Promise<number> {
+    await this.webhooks.initialize();
+    await this.webhooks.pruneOrphans(new Set(this.registry.all().map((store) => store.id)));
+    await this.webhooks.pruneExpired();
     return new Promise((resolve) => {
       this.server.listen(this.config.port, this.config.bind, () => {
         const address = this.server.address();
-        this.timer = setInterval(() => this.tick(), 10_000);
+        this.timer = setInterval(() => {
+          void this.tick().catch((error) =>
+            console.error(JSON.stringify({ event: 'error', message: (error as Error)?.message })),
+          );
+        }, 10_000);
         this.timer.unref();
         resolve(typeof address === 'object' && address ? address.port : this.config.port);
       });
@@ -145,18 +158,18 @@ export class Gateway {
     return new Promise((resolve) => this.server.close(() => resolve()));
   }
 
-  private prunePending(): void {
-    for (const id of this.registry.pruneExpired()) {
+  private async prunePending(): Promise<void> {
+    for (const id of await this.registry.pruneExpired()) {
       this.hub.forget(id);
       this.site.forget(id);
       this.lastVerify.delete(id);
-      this.webhooks.forget(id);
+      await this.webhooks.forget(id);
     }
   }
 
-  private tick(): void {
-    this.prunePending();
-    this.webhooks.pruneExpired();
+  private async tick(): Promise<void> {
+    await this.prunePending();
+    await this.webhooks.pruneExpired();
     this.hub.closeSilent();
     for (const store of this.registry.all()) {
       if (this.hub.connected(store.id)) {
@@ -288,8 +301,8 @@ export class Gateway {
       this.hub.forget(store.id);
       this.site.forget(store.id);
       this.lastVerify.delete(store.id);
-      this.webhooks.forget(store.id);
-      this.registry.remove(store.id);
+      await this.webhooks.forget(store.id);
+      await this.registry.remove(store.id);
       return send(response, 200, { revoked: true });
     }
     return fail(response, 404, 'not_found');
@@ -310,7 +323,7 @@ export class Gateway {
     }
     const method = request.method ?? 'GET';
     if (method === 'GET' && url.pathname === '/v1/admin/stores') {
-      this.prunePending();
+      await this.prunePending();
       return send(response, 200, {
         stores: this.registry.all().map((store) => ({
           domain: store.domain,
@@ -330,7 +343,7 @@ export class Gateway {
       if (!store) return fail(response, 404, 'not_found');
       if (!GATEWAY_PLANS.includes(body.plan as GatewayPlan))
         return fail(response, 400, 'invalid_plan');
-      this.registry.setPlan(store.id, body.plan as GatewayPlan);
+      await this.registry.setPlan(store.id, body.plan as GatewayPlan);
       return send(response, 200, { domain: store.domain, plan: body.plan });
     }
     return fail(response, 404, 'not_found');
@@ -357,7 +370,7 @@ export class Gateway {
   private async enroll(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const body = await this.parseJsonObject(request);
     if (!body) return fail(response, 400, 'invalid_json');
-    this.prunePending();
+    await this.prunePending();
     const operator = Boolean(
       this.config.enrollmentToken && sameSecret(bearer(request), this.config.enrollmentToken),
     );
@@ -398,13 +411,13 @@ export class Gateway {
         return fail(response, 503, 'gateway_full');
       }
     }
-    const enrolled = this.registry.enroll(domain, { plan, replace: operator, verified });
+    const enrolled = await this.registry.enroll(domain, { plan, replace: operator, verified });
     if (!enrolled) return fail(response, 409, 'domain_taken');
     if (previous) {
       this.hub.forget(previous.id);
       this.site.forget(previous.id);
       this.lastVerify.delete(previous.id);
-      this.webhooks.forget(previous.id);
+      await this.webhooks.forget(previous.id);
     }
     const reply: EnrollReply = {
       store_id: enrolled.record.id,
@@ -471,7 +484,7 @@ export class Gateway {
     ) {
       return fail(response, 503, 'gateway_full');
     }
-    this.registry.update(store.id, {
+    await this.registry.update(store.id, {
       dns: checks.dns,
       tls: checks.tls,
       detail: checks.detail,
@@ -513,7 +526,7 @@ export class Gateway {
           headers[name] = value;
         }
       }
-      const stored = this.webhooks.accept(store.id, {
+      const stored = await this.webhooks.accept(store.id, {
         provider_id: webhook[1],
         body_base64: body.toString('base64'),
         headers,
