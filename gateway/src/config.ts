@@ -21,6 +21,8 @@ export type GatewayConfig = {
   publicIps: string[];
   /** Lets any store enroll without a setup code, on the free plan. */
   openEnrollment: boolean;
+  /** Lets one operator-enrolled store use the gateway's own host as its ordering address. */
+  singleStore: boolean;
   /** Free names are `<name>.<this>`; the operator owns wildcard DNS and certificates for it. */
   freeDomain: string;
   /** Lets billing or an operator list stores and change a store's plan. Empty disables it. */
@@ -85,6 +87,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   return {
     host,
     openEnrollment: env.GATEWAY_OPEN_ENROLLMENT === 'true',
+    singleStore: env.GATEWAY_SINGLE_STORE === 'true',
     freeDomain,
     adminToken,
     freeOrdersPerHour: whole('GATEWAY_FREE_ORDERS_PER_HOUR', 60),

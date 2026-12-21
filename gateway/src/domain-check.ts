@@ -138,7 +138,9 @@ export async function checkDomain(
   },
 ): Promise<DomainChecks> {
   // A free name sits under the operator's own wildcard record, so only the certificate is checked.
-  const operatorName = config.freeDomain && store.domain.endsWith(`.${config.freeDomain}`);
+  const operatorName =
+    (config.singleStore && store.domain === config.host) ||
+    (config.freeDomain && store.domain.endsWith(`.${config.freeDomain}`));
   const dnsResult = operatorName
     ? { state: 'ok' as CheckState, detail: null, matchedViaPublicIps: false }
     : await checkDns(store, config, resolver);

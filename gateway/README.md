@@ -64,6 +64,7 @@ token to store owners as their setup code; anyone who holds it can enroll or tak
 | `GATEWAY_TRUST_PROXY` | `true` when one trusted proxy sets `X-Forwarded-For`. Otherwise the socket address is the client address. |
 | `GATEWAY_PUBLIC_IPS` | Comma-separated addresses a store domain may use instead of a CNAME, for example for an apex domain. |
 | `GATEWAY_OPEN_ENROLLMENT` | `true` lets any store enroll with no setup code, on the free plan, three an hour per address. Default off. |
+| `GATEWAY_SINGLE_STORE` | `true` lets the operator enroll one store on the gateway's own host. Leave the POS domain blank and use the setup code. The host then serves its ordering page. Default off. |
 | `GATEWAY_FREE_DOMAIN` | Free names are `<name>-<four characters>.<this>`. You own the wildcard DNS for it. Unset means no free names. |
 | `GATEWAY_ADMIN_TOKEN` | At least 24 characters. Lets billing list stores and move one between plans. Unset disables it. |
 | `GATEWAY_FREE_ORDERS_PER_HOUR` | Orders a free store may take an hour. Default 60. |

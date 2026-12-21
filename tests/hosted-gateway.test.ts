@@ -106,6 +106,55 @@ async function main() {
   assertEqualOrThrow(result.status, 503, 'with neither, enrollment is off');
   await hosted.gateway.close();
 
+  // A dedicated Render host can be the ordering address when the operator opts in.
+  const singleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-single-store-'));
+  const singleHost = 'cafe-demo.onrender.com';
+  const single = new Gateway(
+    loadConfig({
+      GATEWAY_HOST: singleHost,
+      GATEWAY_PORT: '0',
+      GATEWAY_DATA_DIR: singleDir,
+      GATEWAY_ENROLLMENT_TOKEN: CODE,
+      GATEWAY_SINGLE_STORE: 'true',
+    }),
+    { resolver, tlsProbe: async () => true, verifyIntervalMs: 0 },
+  );
+  const singlePort = await single.listen();
+  try {
+    const site = (method: string, url: string, options: any = {}) =>
+      request(singlePort, method, url, { host: singleHost, ...options });
+    const before = await site('GET', '/');
+    assertEqualOrThrow(before.body.service, 'ordering_gateway', 'unenrolled host shows status');
+    const refused = await site('POST', '/v1/enroll', { body: {} });
+    assertEqualOrThrow(refused.status, 401, 'shared host still requires the setup code');
+    const enrolled = await site('POST', '/v1/enroll', {
+      headers: { Authorization: `Bearer ${CODE}` },
+      body: {},
+    });
+    assertEqualOrThrow(enrolled.status, 201, 'operator enrolls on the gateway host');
+    assertEqualOrThrow(enrolled.body.domain, singleHost, 'blank domain chooses the Render host');
+    const page = await site('GET', '/');
+    assertEqualOrThrow(page.status, 200, 'the shared host serves the ordering page');
+    assertOrThrow(typeof page.body === 'string' && page.body.includes('<html'), 'root is HTML');
+    const health = await site('GET', '/healthz');
+    assertEqualOrThrow(health.status, 200, 'health check remains available');
+    const status = await site('GET', '/v1/pos/status', {
+      headers: { Authorization: `Bearer ${enrolled.body.credential}` },
+    });
+    assertEqualOrThrow(status.status, 200, 'POS status remains available');
+    assertEqualOrThrow(status.body.dns, 'ok', 'Render host needs no custom DNS');
+    const checked = await site('POST', '/v1/pos/verify', {
+      headers: { Authorization: `Bearer ${enrolled.body.credential}` },
+    });
+    assertEqualOrThrow(checked.body.tls, 'ok', 'verify checks the Render certificate');
+    assertEqualOrThrow(checked.body.dns, 'ok', 'verify keeps the shared host active');
+    const other = await request(singlePort, 'GET', '/', { host: 'unknown.example.test' });
+    assertEqualOrThrow(other.status, 404, 'unknown hosts cannot see the store');
+  } finally {
+    await single.close();
+    fs.rmSync(singleDir, { recursive: true, force: true });
+  }
+
   for (const bad of [
     { GATEWAY_FREE_DOMAIN: 'not a domain' },
     { GATEWAY_FREE_DOMAIN: 'a..example.com' },

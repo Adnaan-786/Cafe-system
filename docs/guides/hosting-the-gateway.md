@@ -129,18 +129,22 @@ at startup.
    | `GATEWAY_REQUIRE_DATABASE` | `true` |
    | `GATEWAY_DATABASE_URL` | The direct TLS PostgreSQL connection string from step 1 |
    | `GATEWAY_ENROLLMENT_TOKEN` | The random setup code |
+   | `GATEWAY_SINGLE_STORE` | `true` to use this Render URL as one café's ordering page |
 
    Render can also **Import from .env** on that page. If using this option, create the `.env` file
    locally with the keys above, replace the two secret values, import it, and keep it out of Git.
    The repository ignores `.env` files; no `.env` file is required at runtime on Render.
-4. Deploy and wait for `https://<service>.onrender.com/healthz` to return `{"ok":true}`. The
-   `onrender.com` root is a gateway status page; the customer menu uses the store domain. In the POS, enter
-   `https://<service>.onrender.com` in Settings → Online ordering and use the setup code to enroll.
-5. For a customer's `order.example.com`, add that exact domain to the Render web service. Create the
+4. Deploy and wait for `https://<service>.onrender.com/healthz` to return `{"ok":true}`. For a
+   one-café setup with `GATEWAY_SINGLE_STORE=true`, enter `https://<service>.onrender.com` in the
+   POS under Settings → Online ordering. Leave **Domain** blank, enter the setup code, and choose
+   **Connect**. The same Render URL then serves the customer menu. Keep the POS running to receive
+   real orders. No custom domain or DNS records are needed. Before a café is enrolled, the root
+   shows gateway status instead of a menu.
+5. If you later use a customer's `order.example.com`, add that exact domain to the Render web service. Create the
    CNAME and `_flo-verify` TXT records shown by the POS. Verify the custom domain in Render and wait
    for its certificate, then choose **Verify** in the POS. Render must route the domain before the
    gateway's own DNS and TLS checks can succeed.
-6. Submit a real test order from the store domain while the POS is online. Confirm it appears in the
+6. Submit a real test order from the ordering URL while the POS is online. Confirm it appears in the
    POS and survives a gateway redeploy. Keep online payments off until their provider credentials
    and webhook delivery have been tested with that provider.
 

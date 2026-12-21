@@ -222,7 +222,18 @@ export class Gateway {
     } catch {
       return fail(response, 400, 'invalid_request');
     }
-    if (host === this.config.host) return this.management(request, response, url);
+    if (host === this.config.host) {
+      const store = this.config.singleStore ? this.registry.byDomain(host) : undefined;
+      if (
+        !store ||
+        store.dns !== 'ok' ||
+        url.pathname === '/healthz' ||
+        url.pathname.startsWith('/v1/')
+      ) {
+        return this.management(request, response, url);
+      }
+      return this.storeHost(request, response, url, store);
+    }
     const store = this.registry.byDomain(host);
     if (store && request.method === 'GET' && url.pathname === '/healthz') {
       return send(response, 200, { ok: true });
@@ -390,13 +401,14 @@ export class Gateway {
     if (named) {
       domain = normalizeStoreDomain(body.domain);
     } else {
-      domain = this.freeName(body.name);
+      domain = operator && this.config.singleStore ? this.config.host : this.freeName(body.name);
       verified = domain !== null;
       if (!domain) return fail(response, 400, 'domain_required');
     }
+    const sharedHost = this.config.singleStore && operator && domain === this.config.host;
     if (
       !domain ||
-      domain === this.config.host ||
+      (domain === this.config.host && !sharedHost) ||
       domain.endsWith(`.${this.config.host}`) ||
       this.config.host.endsWith(`.${domain}`) ||
       (named &&
@@ -407,6 +419,7 @@ export class Gateway {
     ) {
       return fail(response, 400, 'invalid_domain');
     }
+    if (sharedHost) verified = true;
     const plan = operator ? 'paid' : 'free';
     const previous = this.registry.byDomain(domain);
     if (previous && !operator) {
