@@ -436,8 +436,8 @@ async function main() {
   );
   assertEqualOrThrow(result.body, expectedHtml, 'served page matches static index.html');
   assertOrThrow(
-    result.body.includes('<link rel="stylesheet" href="/assets/order.css">') &&
-      result.body.includes('<script src="/assets/order.js" defer></script>'),
+    /<link rel="stylesheet" href="\/assets\/order\.css\?v=\d+">/.test(result.body) &&
+      /<script src="\/assets\/order\.js\?v=\d+" defer><\/script>/.test(result.body),
     'uses only the expected external stylesheet and script',
   );
   const htmlTags = result.body
@@ -474,9 +474,16 @@ async function main() {
     'it never builds markup from text',
   );
   assertEqualOrThrow(
-    (await asStore('GET', '/assets/order.css')).status,
+    (await asStore('GET', '/assets/order.css?v=2')).status,
     200,
     'the styles are served',
+  );
+  result = await asStore('GET', '/assets/cafe-cover.webp');
+  assertEqualOrThrow(result.status, 200, 'the café cover is served by the ordering gateway');
+  assertEqualOrThrow(
+    result.headers['content-type'],
+    'image/webp',
+    'the café cover has its image MIME type',
   );
   assertEqualOrThrow(
     (await asStore('GET', '/assets/i18n/en.json')).status,
@@ -2370,6 +2377,34 @@ async function main() {
       ],
     };
 
+    const preview = createDomHarness({
+      pathname: '/',
+      fetchHandler: async (url) => {
+        if (url === '/assets/i18n/en.json')
+          return { ok: true, status: 200, json: async () => enJson };
+        if (url === '/api/v1/menu')
+          return { ok: true, status: 200, json: async () => ({ menu: sampleMenu }) };
+        throw new Error(`Unexpected request from browse-only menu: ${url}`);
+      },
+    });
+    await preview.flush();
+    const search = preview.appNode.querySelector('input')!;
+    search.value = 'missing';
+    search.dispatch('input');
+    assertOrThrow(
+      !preview.appNode.querySelector('.item'),
+      'menu search hides nonmatching products',
+    );
+    search.value = '';
+    search.dispatch('input');
+    preview.appNode.querySelector('.item')!.dispatch('click');
+    const previewSheet = preview.doc.getElementById('productdlg');
+    assertOrThrow(
+      previewSheet.textContent.includes(enJson.scanToOrder) &&
+        !previewSheet.textContent.includes(enJson.addToOrder),
+      'public menu opens item details and requires a table code to order',
+    );
+
     // Blocked storage renders menu, assists, multi-qty add-ons, focus preservation, and retry locking.
     const calls: { url: string; body: any }[] = [];
     const deferredQuotes: ((value: any) => void)[] = [];
@@ -2551,6 +2586,11 @@ async function main() {
     });
     await h1.flush();
     assertEqualOrThrow(submitBtn.disabled, false, 'fresh Quote B enables checkout');
+    assertOrThrow(
+      h1.appNode.querySelector('.bar')?.querySelector('button') === cartBarBtn &&
+        cartBarBtn.textContent.includes('$11.00'),
+      'the cart dock updates its total without replacing the button',
+    );
 
     // Definitive refusal (409) clears cart.ref so edits get a fresh ref; uncertain timeout (504) locks
     // cart edits and preserves cart.ref so retrying never duplicates an already-committed order.

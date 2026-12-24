@@ -308,6 +308,9 @@ export class PublicSite {
     } else if (name === 'order.css') {
       type = 'text/css; charset=utf-8';
       file = 'order.css';
+    } else if (name === 'cafe-cover.webp') {
+      type = 'image/webp';
+      file = name;
     } else {
       const match = /^i18n\/([a-z]{2,3}(?:-[a-z]{2,4})?)\.json$/.exec(name);
       if (match && LANGUAGE_FILE.test(match[1])) {

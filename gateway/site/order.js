@@ -296,25 +296,32 @@
     return null;
   }
 
-  function header() {
-    const where =
-      table && table.kind === 'table'
-        ? t('table', { name: table.label })
-        : table && table.kind === 'counter'
-          ? t('counter')
-          : null;
+  const tableLabel = () => table?.kind === 'table'
+    ? t('table', { name: table.label })
+    : table?.kind === 'counter' ? t('counter') : null;
+
+  function header({ photo = false, tracking = false } = {}) {
+    const where = tracking ? null : tableLabel();
+    const scan = photo && !table && !token && menu.store.ordering.mode !== 'menu_only';
     return h(
       'header',
       { class: 'head' },
-      h('h1', {}, menu.store.name || t('menu')),
-      where && h('span', { class: 'badge' }, where),
-      h('div', {}, languagePicker()),
+      h('div', { class: 'head-top' },
+        h('span', { class: 'head-brand', 'aria-hidden': 'true' }),
+        h('span', { class: 'head-label' }, t(tracking ? 'progress' : 'menu')),
+        languagePicker()),
+      h('div', { class: photo ? 'cover' : 'cover compact' },
+        h('div', { class: 'head-copy' },
+          h('h1', {}, menu?.store.name || t('menu')),
+          where && h('span', { class: 'badge' }, where),
+          scan && h('p', {}, t('scanToOrder'))),
+        photo && h('img', { src: '/assets/cafe-cover.webp', width: 1050, height: 560, alt: '' })),
     );
   }
 
   function menuView() {
     document.title = menu.store.name || t('menu');
-    const root = h('div', { class: 'wrap' }, header(), closedNotice());
+    const root = h('div', { class: 'wrap menu-page' }, header({ photo: true }), closedNotice());
     if (table && (table.call_waiter || table.request_bill)) {
       const assistMsg = h('p', { class: 'notice', id: 'menuassistmsg', hidden: true, role: 'status' });
       const say = (message) => {
@@ -324,7 +331,7 @@
       root.append(
         h(
           'div',
-          { class: 'actions' },
+          { class: 'actions quick-actions' },
           table.call_waiter &&
             h('button', { type: 'button', class: 'btn', onclick: () => tableAssist('call_waiter', say) }, t('callWaiter')),
           table.request_bill &&
@@ -333,39 +340,41 @@
         assistMsg,
       );
     }
-    if (!table && token === '' && menu.store.ordering.mode !== 'menu_only') {
-      root.append(h('p', { class: 'notice' }, t('scanToOrder')));
-    }
     const search = h('input', {
       type: 'search',
       value: query,
       placeholder: t('search'),
       'aria-label': t('search'),
+      'aria-controls': 'menu-items',
       oninput: (event) => {
         query = event.target.value;
         renderList();
       },
     });
     const tabs = h('div', { class: 'tabs', role: 'group', 'aria-label': t('categories') });
-    const list = h('div', {});
-    root.append(h('div', { class: 'tools' }, search, tabs), list);
+    const list = h('main', { class: 'menu-grid', id: 'menu-items' });
+    const tools = h('div', { class: 'tools' }, h('div', { class: 'search-field' }, search));
+    root.append(tools, tabs, list);
 
     const names = new Map(menu.categories.map((c) => [c.id, c]));
     const label = (c) => (c.parent_id && names.get(c.parent_id) ? `${names.get(c.parent_id).name} · ${c.name}` : c.name);
+    const filters = [{ id: '', name: t('all') }, ...menu.categories];
+    if (!filters.some((c) => c.id === category)) category = '';
+    const buttons = filters.map((c) => h('button', {
+      type: 'button',
+      'aria-controls': 'menu-items',
+      onclick: () => {
+        category = c.id;
+        renderList();
+        if (tools.getBoundingClientRect().top < 0) tools.scrollIntoView({ block: 'start' });
+      },
+    }, c.id ? label(c) : c.name));
+    tabs.append(...buttons);
+    const results = h('div', { class: 'visually-hidden', role: 'status' });
+    root.append(results);
 
     function renderList() {
-      tabs.replaceChildren(
-        ...[{ id: '', name: t('all') }, ...menu.categories].map((c) =>
-          h('button', {
-            type: 'button',
-            'aria-pressed': String(category === c.id),
-            onclick: () => {
-              category = c.id;
-              renderList();
-            },
-          }, c.id ? label(c) : c.name),
-        ),
-      );
+      buttons.forEach((button, index) => button.setAttribute('aria-pressed', String(category === filters[index].id)));
       const needle = query.trim().toLowerCase();
       const shown = menu.products.filter(
         (p) =>
@@ -377,14 +386,17 @@
       for (const id of order) {
         const items = shown.filter((p) => (p.category_id && names.has(p.category_id) ? p.category_id : null) === id);
         if (!items.length) continue;
-        out.push(h('h2', { class: 'cat' }, id ? label(names.get(id)) : t('other')));
-        for (const product of items) out.push(productCard(product));
+        out.push(h('section', { class: 'category' },
+          h('h2', { class: 'cat' }, id ? label(names.get(id)) : t('other')),
+          h('div', { class: 'category-items' }, items.map(productCard))));
       }
+      results.textContent = out.length ? '' : t('noResults');
       list.replaceChildren(...(out.length ? out : [h('p', { class: 'notice' }, t('noResults'))]));
     }
     renderList();
     app.replaceChildren(root);
     root.append(cartBar());
+    refreshCart();
   }
 
   function priceOf(product) {
@@ -396,57 +408,60 @@
 
   function productCard(product) {
     const usable = product.available && (!product.variants.length || product.variants.some((v) => v.available));
-    const open = () => {
-      if (locked()) return;
-      productDialog(product);
-    };
     return h(
       'button',
       {
         type: 'button',
         class: 'item',
         'data-usable': usable ? '1' : '0',
-        disabled: !usable || !orderable() || locked() ? true : null,
-        onclick: open,
+        disabled: !usable || locked(),
+        onclick: () => {
+          if (usable && !locked()) productDialog(product);
+        },
       },
-      product.has_image &&
-        h('img', {
-          src: `/api/v1/images/${encodeURIComponent(product.id)}?v=${product.image_version}`,
-          alt: '',
-          loading: 'lazy',
-          width: 84,
-          height: 84,
-        }),
+      productMedia(product, 'item-media'),
       h(
         'span',
         { class: 'body' },
-        h('div', { class: 'name' }, product.name),
-        product.description && h('div', { class: 'desc' }, product.description),
-        h('div', {}, [...product.dietary_tags, ...product.tags].slice(0, 4).map((x) => h('span', { class: 'tag' }, x))),
-        h('div', { class: 'price' }, usable ? priceOf(product) : t('soldOut')),
+        h('span', { class: 'name' }, product.name),
+        product.description && h('span', { class: 'desc' }, product.description),
+        h('span', { class: 'item-tags' }, [...product.dietary_tags, ...product.tags].slice(0, 4).map((x) => h('span', { class: 'tag' }, x))),
+        h('span', { class: 'price' }, usable ? priceOf(product) : t('soldOut')),
       ),
+      usable && h('span', { class: 'item-add', 'aria-hidden': 'true' }, orderable() ? '+' : '›'),
     );
   }
 
+  function productMedia(product, className) {
+    const art = h('span', { class: 'item-art' }, Array.from(product.name.trim())[0]?.toLocaleUpperCase(language));
+    const photo = product.has_image && h('img', {
+      src: `/api/v1/images/${encodeURIComponent(product.id)}?v=${product.image_version}`,
+      alt: '',
+      loading: className === 'item-media' ? 'lazy' : 'eager',
+      onerror: (event) => event.target.remove(),
+    });
+    return h('span', { class: className, 'aria-hidden': 'true' }, art, photo);
+  }
+
   function cartBar() {
-    if (!table || (!orderable() && !locked())) return h('span', { id: 'cartbar' });
-    const bar = h(
+    return h(
       'div',
       { class: 'bar', id: 'cartbar' },
       h(
         'button',
-        { type: 'button', class: 'btn primary', disabled: count() ? null : true, onclick: cartDialog },
-        count() ? t('viewOrder', { count: count() }) : t('emptyCart'),
+        { type: 'button', class: 'btn primary', onclick: cartDialog },
+        h('span', { class: 'bag', 'aria-hidden': 'true' }),
+        h('span', { class: 'bar-copy' }),
+        h('span', { class: 'bar-price' }),
       ),
     );
-    return bar;
   }
 
   function refreshMenuLocks() {
     if (!app.querySelectorAll) return;
     for (const button of app.querySelectorAll('.item')) {
       const usable = button.getAttribute('data-usable') === '1';
-      setDisabled(button, !usable || !orderable() || locked());
+      setDisabled(button, !usable || locked());
     }
   }
 
@@ -461,7 +476,14 @@
 
   function refreshCart() {
     const bar = document.getElementById('cartbar');
-    if (bar) bar.replaceWith(cartBar());
+    if (bar) {
+      const quantity = count();
+      setHidden(bar, !quantity || !table || (!orderable() && !locked()));
+      bar.querySelector('.bar-copy').textContent = quantity ? t('viewOrder', { count: quantity }) : '';
+      const price = bar.querySelector('.bar-price');
+      setHidden(price, quote?.total === undefined);
+      price.textContent = quote?.total === undefined ? '' : money(quote.total);
+    }
     const open = document.getElementById('cartdlg');
     if (open) fillCart(open.querySelector('.dlg'));
   }
@@ -477,7 +499,26 @@
     return node;
   }
 
+  function sheetHeading(id, title, node, context) {
+    return h('div', { class: 'sheet-heading' },
+      h('div', {}, h('h2', { id }, title), context && h('p', { class: 'sub' }, context)),
+      h('button', { class: 'close', type: 'button', 'aria-label': t('close'), onclick: () => node.close() }, '×'));
+  }
+
   function productDialog(product) {
+    const heading = (node) => sheetHeading('productdlg-title', product.name, node, priceOf(product));
+    const description = product.description && h('p', { class: 'description' }, product.description);
+    const details = [...product.dietary_tags, ...product.tags].map((label) => h('span', { class: 'tag' }, label));
+    if (!orderable()) {
+      const message = table?.closed ? errorKey(table.closed)
+        : menu.store.ordering.mode === 'menu_only' ? 'err.menu_only' : 'scanToOrder';
+      dialog('productdlg', (body, node) => put(body,
+        heading(node), productMedia(product, 'product-hero'), description,
+        details.length > 0 && h('div', { class: 'item-tags' }, details),
+        h('p', { class: 'notice' }, t(message)),
+      ));
+      return;
+    }
     const allGroups = groups();
     const available = product.variants.filter((v) => v.available);
     let variantId = available.length === 1 ? available[0].id : product.variants.length ? '' : null;
@@ -611,7 +652,7 @@
         type: 'button',
         class: 'btn primary',
         onclick: () => {
-          if (locked()) return;
+          if (locked() || !orderable()) return;
           cart.lines.push({
             product_id: product.id,
             variant_id: variantId || null,
@@ -628,8 +669,10 @@
 
       put(
         body,
-        h('h2', { id: 'productdlg-title' }, product.name),
-        product.description && h('p', { class: 'sub' }, product.description),
+        heading(node),
+        product.has_image && productMedia(product, 'product-hero'),
+        description,
+        details.length > 0 && h('div', { class: 'item-tags' }, details),
         ...sections,
         h('label', { class: 'field' }, h('span', {}, t('instructions')), h('textarea', {
           rows: 2,
@@ -640,9 +683,11 @@
             note = event.target.value;
           },
         })),
-        h('div', { class: 'row' }, h('span', {}, t('quantity')), h('span', { class: 'stepper' }, qtyLess, qtyOut, qtyMore)),
-        problemNotice,
-        h('div', { class: 'actions' }, addBtn, h('button', { type: 'button', class: 'btn', onclick: () => node.close() }, t('close'))),
+        h('div', { class: 'sheet-footer' },
+          problemNotice,
+          h('div', { class: 'sheet-actions' },
+            h('div', { class: 'stepper', role: 'group', 'aria-label': t('quantity') }, qtyLess, qtyOut, qtyMore),
+            addBtn)),
       );
 
       const sync = () => {
@@ -679,7 +724,7 @@
   }
 
   function cartDialog() {
-    dialog('cartdlg', (body) => {
+    dialog('cartdlg', (body, node) => {
       const asks = table || {};
       const linesBox = h('div', { id: 'cartlines' });
       const totalsBox = h('div', { id: 'carttotals' });
@@ -701,21 +746,17 @@
       };
       put(
         body,
-        h('h2', { id: 'cartdlg-title' }, t('yourOrder')),
+        sheetHeading('cartdlg-title', t('yourOrder'), node, tableLabel()),
         linesBox,
-        totalsBox,
         (asks.ask_name || asks.name_required) && h('label', { class: 'field' }, h('span', {}, t('name'), asks.name_required ? '' : ` (${t('optional')})`), h('input', { name: 'name', maxlength: 80, autocomplete: 'name', value: cart.name, required: asks.name_required ? true : null, oninput: onField('name') })),
         (asks.ask_phone || asks.phone_required) && h('label', { class: 'field' }, h('span', {}, t('phone'), asks.phone_required ? '' : ` (${t('optional')})`), h('input', { name: 'phone', type: 'tel', maxlength: 30, autocomplete: 'tel', value: cart.phone, required: asks.phone_required ? true : null, oninput: onField('phone') })),
         h('label', { class: 'field' }, h('span', {}, t('orderNote')), h('textarea', { name: 'note', rows: 2, maxlength: 500, value: cart.note, oninput: onField('note') })),
         paymentChoice(onField),
         h('p', { class: 'sub' }, asks.pay_note || t('payLater')),
-        h('p', { class: 'notice error', id: 'carterr', hidden: true, role: 'alert' }),
-        h(
-          'div',
-          { class: 'actions' },
-          submitBtn,
-          h('button', { type: 'button', class: 'btn', onclick: () => document.getElementById('cartdlg')?.close() }, t('keepBrowsing')),
-        ),
+        h('div', { class: 'sheet-footer cart-footer' },
+          h('p', { class: 'notice error', id: 'carterr', hidden: true, role: 'alert' }),
+          totalsBox,
+          submitBtn),
       );
       fillCart(body);
     });
@@ -736,12 +777,12 @@
         h('div', {}, h('div', {}, `${line.quantity} × ${lineTitle(line)}`), h('div', { class: 'sub' }, [lineAddons(line), line.note].filter(Boolean).join(' · '))),
         h(
           'div',
-          {},
+          { class: 'line-actions' },
           priced ? money(priced.line_total) : '…',
           ' ',
           h('button', {
             type: 'button',
-            class: 'btn',
+            class: 'close',
             'aria-label': t('remove'),
             disabled: editsLocked ? true : null,
             onclick: () => {
@@ -912,11 +953,12 @@
   async function trackView(orderToken, seq) {
     clearTimeout(timer);
     const back = getSession('flo:table');
-    const view = h('div', { class: 'wrap' });
+    const view = h('div', { class: 'wrap track-page' });
+    put(view, header({ tracking: true }), h('div', { class: 'loading', role: 'status', 'aria-label': t('progress') }));
     app.replaceChildren(view);
     const started = Date.now();
     let notice = '';
-    let drawn = false;
+    let lastState = '';
 
     const say = (message) => {
       notice = message;
@@ -927,8 +969,7 @@
       }
     };
 
-    const trackHeader = () =>
-      h('header', { class: 'head' }, h('h1', {}, menu ? menu.store.name : t('menu')), h('div', {}, languagePicker()));
+    const trackHeader = () => header({ tracking: true });
 
     const backLink = () =>
       back &&
@@ -958,7 +999,7 @@
       put(
         view,
         trackHeader(),
-        state.display_number && h('p', {}, t('orderNumber'), ' ', h('span', { class: 'number' }, state.order_number || state.display_number)),
+        state.display_number && h('p', { class: 'order-id' }, t('orderNumber'), h('strong', {}, state.order_number || state.display_number)),
         failed
           ? h('p', { class: 'notice error', role: 'status' }, t(`status.${state.status}`), state.reason ? ` — ${t(`reason.${state.reason}`)}` : '')
           : h('ol', { class: 'steps', 'aria-label': t('progress') }, STEPS.map((step, index) =>
@@ -982,9 +1023,10 @@
         return;
       }
       if (result.ok) {
-        drawn = true;
-        draw(result.data);
-      } else if (!drawn) {
+        const next = JSON.stringify(result.data);
+        if (next !== lastState) draw(result.data);
+        lastState = next;
+      } else if (!lastState) {
         put(view, trackHeader(), h('p', { class: 'notice error', role: 'alert' }, errorText(result)), backLink());
       }
       if (result.ok && ENDED.includes(result.data.status)) return;
