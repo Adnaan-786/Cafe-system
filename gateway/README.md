@@ -25,11 +25,11 @@ payment-provider webhook spool files under `webhooks/<store id>/` (containing th
 and non-stripped headers - excluding `authorization`, `cookie`, `host`, `connection`, and
 `content-length` - until delivered or refused by the POS, pruned after 6 hours (on startup,
 periodically even while a store is offline, and during flush), or removed when the store is
-unenrolled, replaced, or expired). In memory only,
-for 48 hours, it keeps an order's tracking token, its table and its latest status; a table code is
-kept only as a SHA-256, so the gateway cannot print or guess one. Product photos are cached in
-memory (64 MiB). Set `GATEWAY_DATABASE_URL` to keep the registry and queued webhooks in an external
-PostgreSQL database instead; this is required on hosts with an ephemeral filesystem.
+unenrolled, replaced, or expired). It also keeps checkout references under `checkout-refs/`
+for 48 hours so that gateway restarts do not change an order's tracking token. These references
+contain a request fingerprint and token. The table and latest status are cached in memory, along
+with product photos (64 MiB). Set `GATEWAY_DATABASE_URL` to keep the registry, checkout references
+and queued webhooks in PostgreSQL instead. Use PostgreSQL on hosts with an ephemeral filesystem.
 
 ## Run it
 
@@ -57,7 +57,7 @@ token to store owners as their setup code; anyone who holds it can enroll or tak
 | `GATEWAY_PORT` | Port to listen on. Defaults to `PORT` when set by the host, then `8787`. |
 | `GATEWAY_BIND` | Address to listen on. Default `127.0.0.1`, for a proxy on the same machine. |
 | `GATEWAY_DATA_DIR` | Where `stores.json` and transient pending webhook spool files (`webhooks/<store id>/`) live. Default `./data`. Keep it private. |
-| `GATEWAY_DATABASE_URL` | External PostgreSQL connection string. When set, stores and pending webhooks are written to PostgreSQL before the gateway acknowledges them. Leave unset for local file storage. |
+| `GATEWAY_DATABASE_URL` | External PostgreSQL connection string for the store registry, checkout references and pending webhooks. Leave unset for local file storage. |
 | `GATEWAY_REQUIRE_DATABASE` | `true` refuses startup without `GATEWAY_DATABASE_URL`. Use on hosts without persistent local storage. |
 | `GATEWAY_ENROLLMENT_TOKEN` | The setup code, at least 24 characters. Leave it unset to turn enrollment off. |
 | `GATEWAY_TLS_ASK_KEY` | At least 24 characters. The proxy presents it when it asks whether to issue a certificate. Leave it unset to refuse all such requests. |
@@ -98,9 +98,10 @@ and certificate as ready and starts serving the store.
 | Limit | Value |
 | --- | --- |
 | Failed credentials or setup codes | 10 a minute per client address |
-| Public requests | 120 a minute per client address (page files and photos: 600) |
-| Orders, quotes, help requests | 6, 30 and 10 a minute per client address |
-| One table's orders | one new order every 15 seconds; one help request of a kind a minute |
+| Public requests | 600 a minute per store and client address (page files and photos: 600 per address) |
+| Checkout requests | 60 a minute per store and client address |
+| Quotes and help requests | 120 and 10 a minute per client address |
+| One table or counter code | 20 new checkouts a minute; one help request of a kind a minute |
 | Unknown table codes | 30 a minute per client address, then code lookups are refused |
 | Order and quote body | 64 KiB, JSON only |
 | API requests | 300 a minute per client address; 10 failed authentications a minute stop forwarding |

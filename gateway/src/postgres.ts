@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { CHECKOUT_REF_TTL_MS, type CheckoutRef, type CheckoutRefs } from './checkout-refs';
 import type { StorePersistence, StoreRecord } from './store';
 import type { QueuedWebhook, WebhookPersistence } from './webhooks';
 
@@ -8,6 +9,7 @@ export async function openPostgres(url: string): Promise<{
   pool: Pool;
   stores: StorePersistence;
   webhooks: WebhookPersistence;
+  checkoutRefs: CheckoutRefs;
 }> {
   const pool = new Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 10_000 });
   try {
@@ -28,6 +30,20 @@ export async function openPostgres(url: string): Promise<{
     await pool.query(`
       CREATE INDEX IF NOT EXISTS flocafe_gateway_webhooks_store_id_id
       ON flocafe_gateway_webhooks (store_id, id)
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS flocafe_gateway_checkout_refs (
+        store_id text NOT NULL,
+        ref_key text NOT NULL,
+        order_id text NOT NULL,
+        fingerprint text NOT NULL,
+        created_at bigint NOT NULL,
+        PRIMARY KEY (store_id, ref_key)
+      )
+    `);
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS flocafe_gateway_checkout_refs_created_at
+      ON flocafe_gateway_checkout_refs (created_at)
     `);
   } catch (error) {
     await pool.end();
@@ -83,5 +99,32 @@ export async function openPostgres(url: string): Promise<{
     },
   };
 
-  return { pool, stores, webhooks };
+  const checkoutRefs: CheckoutRefs = {
+    async read(storeId, key) {
+      const { rows } = await pool.query<CheckoutRef>(
+        `SELECT order_id AS id, fingerprint, created_at::double precision AS at
+         FROM flocafe_gateway_checkout_refs WHERE store_id = $1 AND ref_key = $2`,
+        [storeId, key],
+      );
+      return rows[0];
+    },
+    async reserve(storeId, key, ref) {
+      const { rows } = await pool.query<CheckoutRef>(
+        `INSERT INTO flocafe_gateway_checkout_refs AS current (store_id, ref_key, order_id, fingerprint, created_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (store_id, ref_key) DO UPDATE SET
+           order_id = CASE WHEN current.created_at < $6 THEN EXCLUDED.order_id ELSE current.order_id END,
+           fingerprint = CASE WHEN current.created_at < $6 THEN EXCLUDED.fingerprint ELSE current.fingerprint END,
+           created_at = CASE WHEN current.created_at < $6 THEN EXCLUDED.created_at ELSE current.created_at END
+         RETURNING order_id AS id, fingerprint, created_at::double precision AS at`,
+        [storeId, key, ref.id, ref.fingerprint, ref.at, ref.at - CHECKOUT_REF_TTL_MS],
+      );
+      return rows[0];
+    },
+    async prune(before) {
+      await pool.query('DELETE FROM flocafe_gateway_checkout_refs WHERE created_at < $1', [before]);
+    },
+  };
+
+  return { pool, stores, webhooks, checkoutRefs };
 }

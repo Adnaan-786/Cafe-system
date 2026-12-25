@@ -18,6 +18,7 @@ import {
   type GatewayDomainStatus,
   type GatewayPlan,
 } from '../../shared/gateway-protocol';
+import { CHECKOUT_REF_TTL_MS, fileCheckoutRefs, type CheckoutRefs } from './checkout-refs';
 import type { GatewayConfig } from './config';
 import {
   checkDomain,
@@ -57,6 +58,7 @@ export type GatewayDeps = {
   clock?: () => number;
   /** Orders one address may send in a minute. */
   ordersPerMinute?: number;
+  checkoutRefs?: CheckoutRefs;
 };
 
 function sameSecret(presented: string, expected: string): boolean {
@@ -91,10 +93,13 @@ export class Gateway {
   private readonly enrollHits = new RateLimiter(3, 3_600_000);
   private readonly freeRequests: RateLimiter;
   private readonly publicHits = new RateLimiter(120, 60_000);
+  private readonly storePublicHits = new RateLimiter(600, 60_000);
   private readonly apiHits = new RateLimiter(300, 60_000);
   private readonly apiFailures = new RateLimiter(10, 60_000);
   private readonly lastVerify = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
+  private readonly checkoutRefs: CheckoutRefs;
+  private lastCheckoutPrune = 0;
   readonly webhooks: WebhookRelay;
 
   constructor(
@@ -116,10 +121,12 @@ export class Gateway {
       deps.webhookPersistence,
     );
     this.freeRequests = new RateLimiter(config.freeRequestsPerMinute, 60_000);
+    this.checkoutRefs = deps.checkoutRefs ?? fileCheckoutRefs(path.join(config.dataDir, 'checkout-refs'));
     this.site = new PublicSite(this.hub, config.siteDir, this.clock, {
       ordersPerMinute: deps.ordersPerMinute,
       freeOrdersPerHour: config.freeOrdersPerHour,
       isFree: (store) => this.registry.planOf(store) === 'free',
+      checkoutRefs: this.checkoutRefs,
     });
     this.resolver = deps.resolver ?? systemResolver;
     this.tlsProbe = deps.tlsProbe ?? probeTls;
@@ -176,6 +183,11 @@ export class Gateway {
         this.hub.request(store.id, 'ping', {}, 10_000).catch(() => undefined);
         void this.webhooks.flush(store.id);
       }
+    }
+    const now = this.clock();
+    if (now - this.lastCheckoutPrune >= 3_600_000) {
+      this.lastCheckoutPrune = now;
+      await this.checkoutRefs.prune(now - CHECKOUT_REF_TTL_MS);
     }
   }
 
@@ -611,7 +623,9 @@ export class Gateway {
       return this.relayApi(request, response, url, store, ip);
     }
     const heavy = url.pathname.startsWith('/assets/') || url.pathname.startsWith('/api/v1/images/');
-    if (!heavy && !this.publicHits.hit(ip)) return fail(response, 429, 'rate_limited');
+    if (!heavy && !this.storePublicHits.hit(`${store.id}:${ip}`)) {
+      return fail(response, 429, 'rate_limited');
+    }
     if (await this.site.serve(request, response, url, store, ip)) return;
     if (method !== 'GET') return fail(response, 405, 'method_not_allowed');
 

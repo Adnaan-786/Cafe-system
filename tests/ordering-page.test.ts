@@ -478,6 +478,20 @@ async function main() {
     200,
     'the styles are served',
   );
+  result = await asStore('GET', '/assets/editorial.css?v=3');
+  assertEqualOrThrow(result.status, 200, 'the customer redesign styles are served');
+  assertEqualOrThrow(result.headers['content-type'], 'text/css; charset=utf-8', 'the redesign has its CSS MIME type');
+  for (const image of [
+    'hero-amber-pour',
+    'item-paneer-bowl',
+    'item-snack-club',
+    'item-masala-chai',
+    'item-oat-cappuccino',
+  ]) {
+    result = await asStore('GET', `/assets/${image}.webp`);
+    assertEqualOrThrow(result.status, 200, `${image} is served`);
+    assertEqualOrThrow(result.headers['content-type'], 'image/webp', `${image} has its image MIME type`);
+  }
   result = await asStore('GET', '/assets/cafe-cover.webp');
   assertEqualOrThrow(result.status, 200, 'the café cover is served by the ordering gateway');
   assertEqualOrThrow(
@@ -646,11 +660,8 @@ async function main() {
     'and makes no second one',
   );
   result = await post('/api/v1/orders', order({ client_ref: 'another_reference_0001' }));
-  assertEqualOrThrow(result.status, 429, 'a new order from the table must wait');
-  assertEqualOrThrow(result.body.error.code, 'slow_down', 'with a reason');
-  clock.time += 20_000;
-  result = await post('/api/v1/orders', order({ client_ref: 'another_reference_0001' }));
-  assertEqualOrThrow(result.status, 201, 'and may follow after the cooldown');
+  assertEqualOrThrow(result.status, 201, 'another guest can order immediately from the same table');
+  assertOrThrow(result.body.order_token !== placed, 'the second checkout has its own order');
 
   // Tracking.
   result = await asStore('GET', `/api/v1/orders/${placed}`);
@@ -1428,6 +1439,69 @@ async function main() {
         );
         assertEqualOrThrow(r.status, 503, `503 menu_unavailable #${i} never turns into 429`);
       }
+    }
+
+    {
+      const { fileCheckoutRefs } = require('../gateway/src/checkout-refs');
+      const dir = path.join(gatewayData, 'checkout-restart-fixture');
+      const rep = {
+        menu: baseMenu(),
+        menuVersion: 1,
+        status: { accepting: true, paused: false },
+        orders: new Map(),
+      };
+      const placedIds = new Set<string>();
+      const hubStub = {
+        replica: () => rep,
+        connected: () => true,
+        request: async (_id: string, _type: string, payload: { gateway_order_id: string }) => {
+          const duplicate = placedIds.has(payload.gateway_order_id);
+          placedIds.add(payload.gateway_order_id);
+          return replyOk('x', { status: 'pending_review', duplicate });
+        },
+      };
+      const startSite = () =>
+        new PublicSite(hubStub as any, siteDir, () => nowMs, {
+          checkoutRefs: fileCheckoutRefs(dir),
+        });
+      const firstSite = startSite();
+      const body = {
+        token: tToken,
+        client_ref: 'ref_restart_test_01',
+        items: [{ product_id: 'p1', quantity: 1 }],
+        note: 'never persist this order note',
+      };
+      const batch = await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          sitePost(firstSite, store, '/api/v1/orders', { ...body, client_ref: `ref_restart_test_${10 + i}` }),
+        ),
+      );
+      assertOrThrow(batch.every((result) => result.status === 201), 'ten guests sharing one IP and table can order');
+      assertEqualOrThrow(placedIds.size, 10, 'ten independent checkouts have ten identities');
+      const first = await sitePost(firstSite, store, '/api/v1/orders', body);
+      assertEqualOrThrow(first.status, 201, 'checkout succeeds before rebuilding the site');
+      const extra = await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          sitePost(firstSite, store, '/api/v1/orders', { ...body, client_ref: `ref_restart_extra_${100 + i}` }),
+        ),
+      );
+      assertEqualOrThrow(extra.filter((result) => result.status === 201).length, 9, 'table can start 20 checkouts');
+      assertEqualOrThrow(extra.filter((result) => result.status === 429).length, 1, 'table still has a burst limit');
+
+      const restartedSite = startSite();
+      const conflict = await sitePost(restartedSite, store, '/api/v1/orders', { ...body, note: 'changed' });
+      assertEqualOrThrow(conflict.status, 409, 'a restart does not let a ref identify different order details');
+      const retry = await sitePost(restartedSite, store, '/api/v1/orders', body);
+      assertEqualOrThrow(retry.status, 201, 'same checkout can be retried after rebuild');
+      assertEqualOrThrow(retry.body.order_token, first.body.order_token, 'retry keeps its POS order identity');
+      assertEqualOrThrow(retry.body.duplicate, true, 'POS recognizes the original order');
+      assertEqualOrThrow(placedIds.size, 20, 'retry creates no new POS order');
+      assertOrThrow(
+        fs.readdirSync(dir).every((file: string) =>
+          !fs.readFileSync(path.join(dir, file), 'utf8').includes(body.note),
+        ),
+        'checkout references do not persist order contents',
+      );
     }
 
     // client_ref idempotency across timeouts, concurrent coalescing, conflicts, and free quota.
@@ -2388,6 +2462,10 @@ async function main() {
       },
     });
     await preview.flush();
+    const themeToggle = preview.appNode.findAll((n) => n.className === 'theme-toggle')[0];
+    assertOrThrow(themeToggle, 'the customer menu has a theme switch');
+    themeToggle.dispatch('click');
+    assertEqualOrThrow(preview.local.getItem('flo:theme'), 'light', 'theme choice persists');
     const search = preview.appNode.querySelector('input')!;
     search.value = 'missing';
     search.dispatch('input');

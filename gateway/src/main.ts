@@ -9,7 +9,11 @@ async function main(): Promise<void> {
   let gateway: Gateway;
   try {
     const registry = postgres ? await StoreRegistry.fromPersistence(postgres.stores) : undefined;
-    gateway = new Gateway(config, { registry, webhookPersistence: postgres?.webhooks });
+    gateway = new Gateway(config, {
+      registry,
+      webhookPersistence: postgres?.webhooks,
+      checkoutRefs: postgres?.checkoutRefs,
+    });
     const port = await gateway.listen();
     console.log(JSON.stringify({ event: 'listening', host: config.host, port }));
   } catch (error) {

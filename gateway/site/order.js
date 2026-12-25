@@ -104,6 +104,9 @@
     }
   };
   const write = (key, value) => setLocal(key, JSON.stringify(value));
+  let theme = getLocal('flo:theme') === 'light' ? 'light' : 'dark';
+  const applyTheme = () => document.documentElement.setAttribute?.('data-theme', theme);
+  applyTheme();
 
   async function call(method, path, body) {
     try {
@@ -266,7 +269,6 @@
   // ── Views ──────────────────────────────────────────────────────────────────
 
   function languagePicker() {
-    const names = new Intl.DisplayNames([language], { type: 'language' });
     const select = h(
       'select',
       {
@@ -280,7 +282,7 @@
       LANGUAGES.map((code) => {
         let label = code;
         try {
-          label = names.of(code) || code;
+          label = new Intl.DisplayNames([code], { type: 'language' }).of(code) || code;
         } catch {
           /* unsupported tag */
         }
@@ -303,19 +305,38 @@
   function header({ photo = false, tracking = false } = {}) {
     const where = tracking ? null : tableLabel();
     const scan = photo && !table && !token && menu.store.ordering.mode !== 'menu_only';
+    const themeButton = h('button', {
+      type: 'button',
+      class: 'theme-toggle',
+      'aria-label': 'Toggle color theme',
+      onclick: () => {
+        theme = theme === 'dark' ? 'light' : 'dark';
+        setLocal('flo:theme', theme);
+        applyTheme();
+      },
+    }, '☼');
     return h(
       'header',
       { class: 'head' },
       h('div', { class: 'head-top' },
         h('span', { class: 'head-brand', 'aria-hidden': 'true' }),
-        h('span', { class: 'head-label' }, t(tracking ? 'progress' : 'menu')),
-        languagePicker()),
+        h('span', { class: 'head-label' }, menu?.store.name || t('menu')),
+        where && h('span', { class: 'table-pill' }, where),
+        languagePicker(),
+        themeButton),
       h('div', { class: photo ? 'cover' : 'cover compact' },
         h('div', { class: 'head-copy' },
+          h('span', { class: 'cover-kicker' }, where || t(tracking ? 'progress' : 'menu')),
           h('h1', {}, menu?.store.name || t('menu')),
-          where && h('span', { class: 'badge' }, where),
-          scan && h('p', {}, t('scanToOrder'))),
-        photo && h('img', { src: '/assets/cafe-cover.webp', width: 1050, height: 560, alt: '' })),
+          scan && h('p', {}, t('scanToOrder')),
+          photo && h('button', {
+            type: 'button',
+            class: 'cover-action',
+            onclick: () => document.getElementById('menu-items')?.scrollIntoView?.({
+              behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            }),
+          }, t('menu'), ' ↗')),
+        photo && h('img', { src: '/assets/hero-amber-pour.webp', width: 720, height: 720, alt: '' })),
     );
   }
 
@@ -434,13 +455,25 @@
 
   function productMedia(product, className) {
     const art = h('span', { class: 'item-art' }, Array.from(product.name.trim())[0]?.toLocaleUpperCase(language));
-    const photo = product.has_image && h('img', {
-      src: `/api/v1/images/${encodeURIComponent(product.id)}?v=${product.image_version}`,
+    const sample = !product.has_image && {
+      'prod-express-meal': 'item-paneer-bowl.webp',
+      'prod-express-snack': 'item-snack-club.webp',
+      'prod-express-tea': 'item-masala-chai.webp',
+      'prod-express-coffee': 'item-oat-cappuccino.webp',
+    }[product.id];
+    const stage = {
+      'prod-express-meal': 'rose',
+      'prod-express-snack': 'amber',
+      'prod-express-tea': 'amber',
+      'prod-express-coffee': 'matcha',
+    }[product.id];
+    const photo = (product.has_image || sample) && h('img', {
+      src: product.has_image ? `/api/v1/images/${encodeURIComponent(product.id)}?v=${product.image_version}` : `/assets/${sample}`,
       alt: '',
       loading: className === 'item-media' ? 'lazy' : 'eager',
       onerror: (event) => event.target.remove(),
     });
-    return h('span', { class: className, 'aria-hidden': 'true' }, art, photo);
+    return h('span', { class: className, 'aria-hidden': 'true', 'data-stage': sample ? stage : null }, art, photo);
   }
 
   function cartBar() {
@@ -670,7 +703,7 @@
       put(
         body,
         heading(node),
-        product.has_image && productMedia(product, 'product-hero'),
+        productMedia(product, 'product-hero'),
         description,
         details.length > 0 && h('div', { class: 'item-tags' }, details),
         ...sections,

@@ -16,6 +16,8 @@ import {
 } from '../../shared/channel-orders';
 import type { PublicMenu, PublicProduct, SubmitReply } from '../../shared/gateway-protocol';
 import { ASSIST_KINDS, TABLE_QR_TOKEN_PATTERN, type AssistKind } from '../../shared/table-qr';
+import { ID_PATTERN, isObject, parseItems, text } from './checkout-input';
+import { CHECKOUT_REF_TTL_MS, type CheckoutRefs } from './checkout-refs';
 import { HttpError, fail, readBody, send } from './http';
 import type { Hub } from './hub';
 import { RequestFailed } from './hub';
@@ -24,12 +26,10 @@ import type { StoreRecord } from './store';
 
 const BODY_LIMIT = 64 * 1024;
 const REF_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
-const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,100}$/;
 const ORDER_TOKEN_PATTERN = TABLE_QR_TOKEN_PATTERN;
-const TRACK_MS = 48 * 3_600_000;
+const TRACK_MS = CHECKOUT_REF_TTL_MS;
 const FREE_ORDER_WINDOW_MS = 3_600_000;
 const UNCERTAIN_SUBMISSION_MS = FREE_ORDER_WINDOW_MS;
-const SUBMIT_COOLDOWN_MS = 15_000;
 const ASSIST_COOLDOWN_MS = 60_000;
 const TERMINAL_STATUSES = new Set(['completed', 'rejected', 'expired', 'cancelled']);
 const MAX_REGISTRY = 20_000;
@@ -101,7 +101,6 @@ type Registry = {
   orders: Map<string, { tableId: string | null; tokenHash: string; at: number }>;
   /** Instructions a customer may reopen after a reload; bounded because each holds a QR image. */
   manual: Map<string, ManualPaymentInstructions>;
-  lastSubmit: Map<string, number>;
   lastAssist: Map<string, number>;
   freeReservations: Map<string, number>;
 };
@@ -111,76 +110,6 @@ type Cached = { type: string; data: Buffer };
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const newId = () => randomBytes(16).toString('base64url');
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function text(value: unknown, max: number): string | null | undefined {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string' || value.length > max) return undefined;
-  return value.trim() || null;
-}
-
-/** Fields a customer may send for each line. A price or a name is never among them. */
-function parseItems(value: unknown): ChannelOrderSubmission['items'] | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > CHANNEL_LIMITS.items) {
-    return null;
-  }
-  const items: ChannelOrderSubmission['items'] = [];
-  for (const raw of value) {
-    if (!isObject(raw)) return null;
-    for (const key of Object.keys(raw)) {
-      if (
-        !['product_id', 'variant_id', 'quantity', 'special_instructions', 'addons'].includes(key)
-      ) {
-        return null;
-      }
-    }
-    const quantity = raw.quantity;
-    if (
-      typeof raw.product_id !== 'string' ||
-      !ID_PATTERN.test(raw.product_id) ||
-      typeof quantity !== 'number' ||
-      !Number.isInteger(quantity) ||
-      quantity < 1 ||
-      quantity > CHANNEL_LIMITS.quantity
-    ) {
-      return null;
-    }
-    if (
-      raw.variant_id != null &&
-      (typeof raw.variant_id !== 'string' || !ID_PATTERN.test(raw.variant_id))
-    ) {
-      return null;
-    }
-    const instructions = text(raw.special_instructions, CHANNEL_LIMITS.text);
-    if (instructions === undefined) return null;
-    const addons: { id: string; quantity?: number }[] = [];
-    if (raw.addons !== undefined) {
-      if (!Array.isArray(raw.addons) || raw.addons.length > CHANNEL_LIMITS.addonsPerItem)
-        return null;
-      for (const addon of raw.addons) {
-        if (!isObject(addon) || typeof addon.id !== 'string' || !ID_PATTERN.test(addon.id))
-          return null;
-        for (const key of Object.keys(addon)) if (key !== 'id' && key !== 'quantity') return null;
-        const amount = addon.quantity ?? 1;
-        if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 99) {
-          return null;
-        }
-        addons.push({ id: addon.id, quantity: amount });
-      }
-    }
-    items.push({
-      product_id: raw.product_id,
-      variant_id: (raw.variant_id as string | null | undefined) ?? null,
-      quantity,
-      special_instructions: instructions,
-      addons,
-    });
-  }
-  return items;
-}
-
 export class PublicSite {
   private readonly registries = new Map<string, Registry>();
   private readonly indexes = new Map<string, Index>();
@@ -189,15 +118,17 @@ export class PublicSite {
   private imageBytes = 0;
   private readonly files = new Map<string, Buffer>();
   private readonly orderHits: RateLimiter;
+  private readonly tableOrders: RateLimiter;
+  private readonly checkoutRefs?: CheckoutRefs;
   private readonly freeOrders: RateLimiter;
   private readonly freeOrderLimit: number;
   private readonly isFree: (store: StoreRecord) => boolean;
-  private readonly quoteHits = new RateLimiter(30, 60_000);
+  private readonly quoteHits = new RateLimiter(120, 60_000);
   private readonly assistHits = new RateLimiter(10, 60_000);
-  private readonly lookupHits = new RateLimiter(60, 60_000);
+  private readonly lookupHits = new RateLimiter(120, 60_000);
   private readonly badCodes = new RateLimiter(30, 60_000);
   private readonly assetHits = new RateLimiter(600, 60_000);
-  private readonly trackHits = new RateLimiter(120, 60_000);
+  private readonly trackHits = new RateLimiter(600, 60_000);
   private readonly claimHits = new RateLimiter(10, 60_000);
 
   constructor(
@@ -208,9 +139,12 @@ export class PublicSite {
       ordersPerMinute?: number;
       freeOrdersPerHour?: number;
       isFree?: (store: StoreRecord) => boolean;
+      checkoutRefs?: CheckoutRefs;
     } = {},
   ) {
-    this.orderHits = new RateLimiter(options.ordersPerMinute ?? 6, 60_000);
+    this.orderHits = new RateLimiter(options.ordersPerMinute ?? 60, 60_000);
+    this.tableOrders = new RateLimiter(20, 60_000, this.clock);
+    this.checkoutRefs = options.checkoutRefs;
     this.freeOrderLimit = options.freeOrdersPerHour ?? 30;
     this.freeOrders = new RateLimiter(this.freeOrderLimit, FREE_ORDER_WINDOW_MS, this.clock);
     this.isFree = options.isFree ?? (() => false);
@@ -308,7 +242,13 @@ export class PublicSite {
     } else if (name === 'order.css') {
       type = 'text/css; charset=utf-8';
       file = 'order.css';
+    } else if (name === 'editorial.css') {
+      type = 'text/css; charset=utf-8';
+      file = name;
     } else if (name === 'cafe-cover.webp') {
+      type = 'image/webp';
+      file = name;
+    } else if (/^(?:hero-amber-pour|item-paneer-bowl|item-snack-club|item-masala-chai|item-oat-cappuccino)\.webp$/.test(name)) {
       type = 'image/webp';
       file = name;
     } else {
@@ -338,7 +278,6 @@ export class PublicSite {
         refs: new Map(),
         orders: new Map(),
         manual: new Map(),
-        lastSubmit: new Map(),
         lastAssist: new Map(),
         freeReservations: new Map(),
       };
@@ -348,8 +287,8 @@ export class PublicSite {
   }
 
   private activeFreeReservations(registry: Registry, now: number): number {
-    for (const [id, at] of registry.freeReservations) {
-      if (now - at >= FREE_ORDER_WINDOW_MS) registry.freeReservations.delete(id);
+    for (const [ref, at] of registry.freeReservations) {
+      if (now - at >= FREE_ORDER_WINDOW_MS) registry.freeReservations.delete(ref);
     }
     return registry.freeReservations.size;
   }
@@ -381,9 +320,7 @@ export class PublicSite {
         registry.orders.delete(oldest);
       }
     }
-    for (const map of [registry.lastSubmit, registry.lastAssist]) {
-      if (map.size > MAX_REGISTRY) map.clear();
-    }
+    if (registry.lastAssist.size > MAX_REGISTRY) registry.lastAssist.clear();
     this.activeFreeReservations(registry, now);
   }
 
@@ -630,7 +567,7 @@ export class PublicSite {
     store: StoreRecord,
     ip: string,
   ): Promise<void> {
-    if (!this.orderHits.hit(ip)) return fail(response, 429, 'rate_limited');
+    if (!this.orderHits.hit(`${store.id}:${ip}`)) return fail(response, 429, 'rate_limited');
     const body = await this.json(request);
     for (const key of Object.keys(body)) {
       if (!['token', 'client_ref', 'items', 'customer', 'note', 'payment_intent', 'manual_method_id'].includes(key)) {
@@ -727,77 +664,106 @@ export class PublicSite {
         ...outcome.payment,
       });
     }
-    if (!sameKnown && counter && (!name || (ordering.ask_phone && !phone))) {
-      return fail(response, 400, 'contact_required');
+    if (sameKnown && this.closedReason(store, found.index) === 'offline') {
+      return fail(response, 409, 'pos_offline');
     }
-    const closed = this.closedReason(store, found.index);
-    if (closed && (!sameKnown || closed === 'offline')) {
-      return fail(response, 409, closed === 'offline' ? 'pos_offline' : closed);
-    }
-
-    const previous = registry.lastSubmit.get(found.hash) ?? 0;
-    if (!sameKnown && now - previous < SUBMIT_COOLDOWN_MS) {
-      return fail(response, 429, 'slow_down');
-    }
-
-    const id = sameKnown?.id ?? newId();
     const free = this.isFree(store);
     const activeReservations = this.activeFreeReservations(registry, now);
-    const needsFreeSlot = free && !registry.freeReservations.has(id);
-    if (
-      needsFreeSlot &&
-      this.freeOrders.count(store.id) + activeReservations >= this.freeOrderLimit
-    ) {
+    const needsFreeSlot = free && !registry.freeReservations.has(clientRef);
+    if (needsFreeSlot && this.freeOrders.count(store.id) + activeReservations >= this.freeOrderLimit) {
       return fail(response, 429, 'plan_limit');
     }
 
-    const submission: ChannelOrderSubmission = sameKnown?.submission ?? {
-      gateway_order_id: id,
-      source: 'qr',
-      order_type: orderType,
-      table_id: found.entry.tableId,
-      customer: {
-        name: counter || ordering.ask_name ? name : null,
-        phone: counter || ordering.ask_phone ? phone : null,
-      },
-      note,
-      items,
-      payment_intent: paymentIntent,
-      ...(typeof manualMethodId === 'string' ? { manual_method_id: manualMethodId } : {}),
-    };
-
     this.prune(registry);
     const entry: RefEntry = sameKnown ?? {
-      id,
+      id: newId(),
       at: now,
       fingerprint,
-      submission,
+      submission: null,
       committed: false,
       uncertain: false,
       inFlight: null,
       payment: {},
     };
     registry.refs.set(clientRef, entry);
-    if (!sameKnown) registry.lastSubmit.set(found.hash, now);
-    if (needsFreeSlot) registry.freeReservations.set(id, now);
+    if (needsFreeSlot) registry.freeReservations.set(clientRef, now);
+    const refKey = sha256(clientRef);
+    const discard = () => {
+      registry.freeReservations.delete(clientRef);
+      registry.refs.delete(clientRef);
+    };
 
     const run = (async (): Promise<SubmitOutcome> => {
+      if (!sameKnown) {
+        try {
+          const saved = await this.checkoutRefs?.read(store.id, refKey);
+          if (saved && now - saved.at <= TRACK_MS) {
+            if (saved.fingerprint !== fingerprint) {
+              discard();
+              return { ok: false, status: 409, code: 'client_ref_conflict' };
+            }
+            entry.id = saved.id;
+            entry.at = saved.at;
+            entry.uncertain = true;
+          }
+          if (!entry.uncertain && counter && (!name || (ordering.ask_phone && !phone))) {
+            discard();
+            return { ok: false, status: 400, code: 'contact_required' };
+          }
+          const closed = this.closedReason(store, found.index);
+          if (closed && (!entry.uncertain || closed === 'offline')) {
+            discard();
+            return { ok: false, status: 409, code: closed === 'offline' ? 'pos_offline' : closed };
+          }
+          if (!entry.uncertain) {
+            if (!this.tableOrders.hit(`${store.id}:${found.hash}`)) {
+              discard();
+              return { ok: false, status: 429, code: 'rate_limited' };
+            }
+            const reserved = await this.checkoutRefs?.reserve(store.id, refKey, {
+              id: entry.id, at: now, fingerprint,
+            });
+            if (reserved && reserved.id !== entry.id) {
+              if (reserved.fingerprint !== fingerprint) {
+                discard();
+                return { ok: false, status: 409, code: 'client_ref_conflict' };
+              }
+              entry.id = reserved.id;
+              entry.at = reserved.at;
+              entry.uncertain = true;
+            }
+          }
+        } catch (error) {
+          discard();
+          throw error;
+        }
+      }
+
+      const id = entry.id;
+      const submission: ChannelOrderSubmission = entry.submission ?? {
+        gateway_order_id: id,
+        source: 'qr',
+        order_type: orderType,
+        table_id: found.entry.tableId,
+        customer: {
+          name: counter || ordering.ask_name ? name : null,
+          phone: counter || ordering.ask_phone ? phone : null,
+        },
+        note,
+        items,
+        payment_intent: paymentIntent,
+        ...(typeof manualMethodId === 'string' ? { manual_method_id: manualMethodId } : {}),
+      };
+      if (now - entry.at < UNCERTAIN_SUBMISSION_MS) entry.submission = submission;
+
       let reply;
       try {
         reply = await this.hub.request(store.id, 'order.submit', submission);
       } catch (error) {
         const unsent =
           error instanceof RequestFailed && error.code === 'pos_offline' && !entry.uncertain;
-        if (unsent) {
-          if (needsFreeSlot) registry.freeReservations.delete(id);
-          if (!sameKnown) registry.refs.delete(clientRef);
-          if (!sameKnown && registry.lastSubmit.get(found.hash) === now) {
-            if (previous) registry.lastSubmit.set(found.hash, previous);
-            else registry.lastSubmit.delete(found.hash);
-          }
-        } else {
-          entry.uncertain = true;
-        }
+        if (unsent) discard();
+        else entry.uncertain = true;
         if (error instanceof RequestFailed) {
           return { ok: false, status: error.status, code: error.code };
         }
@@ -807,21 +773,13 @@ export class PublicSite {
         const code = reply.error?.code ?? 'pos_error';
         const status = REFUSALS[code] ?? reply.error?.status ?? 502;
         const definitive = code in REFUSALS || (status >= 400 && status < 500);
-        if (definitive && !entry.uncertain) {
-          registry.freeReservations.delete(id);
-          registry.refs.delete(clientRef);
-          if (!sameKnown && registry.lastSubmit.get(found.hash) === now) {
-            if (previous) registry.lastSubmit.set(found.hash, previous);
-            else registry.lastSubmit.delete(found.hash);
-          }
-        } else if (!definitive) {
-          entry.uncertain = true;
-        }
+        if (definitive && !entry.uncertain) discard();
+        else if (!definitive) entry.uncertain = true;
         return { ok: false, status, code };
       }
       const result = reply.payload as SubmitReply | undefined;
       const duplicate = result?.duplicate === true;
-      const wasReserved = registry.freeReservations.delete(id);
+      const wasReserved = registry.freeReservations.delete(clientRef);
       if (free && (wasReserved || !duplicate)) {
         this.freeOrders.hit(store.id);
       }
