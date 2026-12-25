@@ -26,7 +26,12 @@
   let routeSeq = 0;
   let query = '';
   let category = '';
+  let activeTab = 'menu';
+  let lastOrder = '';
   let timer = 0;
+  let quizStep = 0;
+  let quizPick = ['', '', ''];
+  let celebrate = false;
 
   const t = (key, vars) => {
     let text = strings[key] ?? english[key] ?? key;
@@ -67,6 +72,61 @@
     if (hidden) node.setAttribute('hidden', '');
     else node.removeAttribute('hidden');
   };
+  const reduced = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const withVT = (fn, type = 'tab') => {
+    if (!document.startViewTransition || reduced()) return fn();
+    try { return document.startViewTransition({ update: fn, types: [type] }); }
+    catch { return document.startViewTransition(fn); }
+  };
+  const closeDlg = (n) => {
+    if (!n) return;
+    const ok = window.CSS?.supports?.('overlay', 'auto') && window.CSS?.supports?.('transition-behavior', 'allow-discrete');
+    if (ok || reduced() || !n.getAnimations) return n.close();
+    n.setAttribute('data-closing', '');
+    Promise.race([Promise.allSettled(n.getAnimations({ subtree: true }).map((a) => a.finished)), new Promise((r) => setTimeout(r, 340))])
+      .then(() => { n.removeAttribute('data-closing'); n.close(); });
+  };
+  const toast = (m) => {
+    let e = document.getElementById('ytc-toast');
+    if (!e) document.body.append(e = h('div', { id: 'ytc-toast', class: 'toast', role: 'status' }));
+    e.textContent = m; setHidden(e, false);
+    if (e.animate) e.animate([{ opacity: 1 }, { opacity: 1, offset: 0.82 }, { opacity: 0 }], { duration: 2400, fill: 'forwards' }).onfinish = () => setHidden(e, true);
+  };
+  const bumpBadge = () => {
+    const b = document.getElementById('dock-badge');
+    if (!b?.classList || reduced()) return;
+    b.classList.remove('is-bumping'); void b.offsetWidth; b.classList.add('is-bumping');
+  };
+  const flyToBag = (orig) => {
+    const dst = document.getElementById('dock-bag');
+    if (!orig?.getBoundingClientRect || !dst?.getBoundingClientRect || reduced()) return;
+    const o = orig.getBoundingClientRect(), d = dst.getBoundingClientRect();
+    if (!o.width || !d.width) return;
+    const dot = h('span', { class: 'fly-dot' });
+    dot.style.left = `${o.left + o.width / 2 - 8}px`; dot.style.top = `${o.top + o.height / 2 - 8}px`;
+    document.body.append(dot);
+    if (!dot.animate) return dot.remove();
+    const dx = d.left + d.width / 2 - (o.left + o.width / 2), dy = d.top + d.height / 2 - (o.top + o.height / 2);
+    dot.animate([{ transform: 'translate(0,0) scale(1)', opacity: 1 }, { transform: `translate(${dx * 0.5}px,${Math.min(dy, 0) - 64}px) scale(1.18)`, opacity: 0.95, offset: 0.45 }, { transform: `translate(${dx}px,${dy}px) scale(0.4)`, opacity: 0.25 }], { duration: 520, easing: 'cubic-bezier(0.22,1,0.36,1)' }).onfinish = () => dot.remove();
+  };
+  const burstConfetti = () => {
+    if (reduced() || !document.body?.animate) return;
+    const c = ['#96da6e', '#f6cb5b', '#e6c0c0', '#aac3ec', '#faf7f0'];
+    for (let i = 0; i < 16; i += 1) {
+      const p = h('span', { class: 'confetti-piece' }), a = (Math.PI * 2 * i) / 16, r = 60 + Math.random() * 85;
+      if (!p.style?.setProperty) return;
+      p.style.setProperty('--dx', `${Math.cos(a) * r}px`); p.style.setProperty('--dy', `${Math.sin(a) * r - 40}px`);
+      p.style.background = c[i % 5]; document.body.append(p); setTimeout(() => p.remove(), 1000);
+    }
+  };
+  const syncThumb = (tr) => {
+    const th = tr?.querySelector?.('.sliding-thumb'), act = tr?.querySelector?.('.pill-opt:has(input:checked)') || [...(tr?.children || [])].find((c) => c.querySelector?.('input')?.checked);
+    if (!th || !act || !tr.getBoundingClientRect || !act.getBoundingClientRect) return;
+    const r = tr.getBoundingClientRect(), a = act.getBoundingClientRect();
+    if (!r.width || !a.width) return;
+    th.style.width = `${a.width}px`; th.style.transform = `translateX(${document.documentElement.dir === 'rtl' ? a.right - r.right + 4 : a.left - r.left - 4}px)`;
+    tr.classList?.add('has-thumb');
+  };
 
   const getLocal = (key) => {
     try {
@@ -105,6 +165,7 @@
   };
   const write = (key, value) => setLocal(key, JSON.stringify(value));
   let theme = getLocal('flo:theme') === 'light' ? 'light' : 'dark';
+  lastOrder = getSession('flo:last_order') || '';
   const applyTheme = () => document.documentElement.setAttribute?.('data-theme', theme);
   applyTheme();
 
@@ -305,6 +366,7 @@
   function header({ photo = false, tracking = false } = {}) {
     const where = tracking ? null : tableLabel();
     const scan = photo && !table && !token && menu.store.ordering.mode !== 'menu_only';
+    const peakItem = photo ? menu.products.find((p) => p.available) : null;
     const themeButton = h('button', {
       type: 'button',
       class: 'theme-toggle',
@@ -313,15 +375,36 @@
         theme = theme === 'dark' ? 'light' : 'dark';
         setLocal('flo:theme', theme);
         applyTheme();
+        themeButton.textContent = theme === 'dark' ? '☼' : '☾';
       },
-    }, '☼');
+    }, theme === 'dark' ? '☼' : '☾');
+    const brandBtn = h('button', {
+      type: 'button',
+      class: 'head-brand',
+      'aria-label': menu?.store.name || t('menu'),
+      onclick: () => {
+        brandBtn.classList?.remove('is-spinning');
+        void brandBtn.offsetWidth;
+        brandBtn.classList?.add('is-spinning');
+        if (tracking) {
+          history.pushState({}, '', token ? `/t/${token}` : '/');
+          route();
+        } else if (activeTab !== 'menu') {
+          activeTab = 'menu';
+          withVT(() => menuView());
+        } else window.scrollTo?.({ top: 0, behavior: reduced() ? 'auto' : 'smooth' });
+      },
+    });
     return h(
       'header',
       { class: 'head' },
       h('div', { class: 'head-top' },
-        h('span', { class: 'head-brand', 'aria-hidden': 'true' }),
-        h('span', { class: 'head-label' }, menu?.store.name || t('menu')),
+        brandBtn,
+        h('div', { class: 'head-title-wrap' },
+          h('span', { class: 'head-eyebrow' }, t(tracking ? 'progress' : 'menu')),
+          h('span', { class: 'head-label' }, menu?.store.name || t('menu'))),
         where && h('span', { class: 'table-pill' }, where),
+        !where && !tracking && h('span', { class: 'table-pill is-idle' }, t('menu')),
         languagePicker(),
         themeButton),
       h('div', { class: photo ? 'cover' : 'cover compact' },
@@ -329,15 +412,78 @@
           h('span', { class: 'cover-kicker' }, where || t(tracking ? 'progress' : 'menu')),
           h('h1', {}, menu?.store.name || t('menu')),
           scan && h('p', {}, t('scanToOrder')),
-          photo && h('button', {
+          peakItem && h('button', {
             type: 'button',
-            class: 'cover-action',
-            onclick: () => document.getElementById('menu-items')?.scrollIntoView?.({
-              behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-            }),
-          }, t('menu'), ' ↗')),
+            class: 'hero-peek',
+            onclick: () => productDialog(peakItem),
+          },
+            h('span', { class: 'hero-peek-meta' },
+              h('span', { class: 'hero-peek-tag' }, 'Signature'),
+              h('span', { class: 'hero-peek-name' }, peakItem.name)),
+            h('span', { class: 'hero-peek-price' }, priceOf(peakItem)),
+            h('span', { class: 'hero-peek-plus', 'aria-hidden': 'true' }, '+')),
+          photo && h('div', { class: 'hero-actions' },
+            h('button', {
+              type: 'button',
+              class: 'cover-action',
+              onclick: () => document.getElementById('menu-items')?.scrollIntoView?.({ behavior: reduced() ? 'auto' : 'smooth' }),
+            }, t('menu'), ' ↓'))),
         photo && h('img', { src: '/assets/hero-amber-pour.webp', width: 720, height: 720, alt: '' })),
     );
+  }
+
+  const FALLBACK_OFFERS = [
+    { code: 'FIRST40', stage: 'matcha', badge: 'New Guest', title: 'Flat ₹40 off', sub: 'Orders ₹200+ · Mention at billing', img: 'item-oat-cappuccino.webp' },
+    { code: 'COMBO25', stage: 'amber', badge: 'Combo', title: 'Meal + Brew 25% off', sub: 'Pair food with any drink', img: 'item-paneer-bowl.webp' },
+    { code: 'SIP30', stage: 'rose', badge: 'Friends', title: '30% off next cup', sub: 'Order 2+ beverages together', img: 'hero-amber-pour.webp' },
+    { code: 'SWEET50', stage: 'blue', badge: 'Bakery', title: '₹50 off desserts', sub: 'Orders ₹260+ · Dine-in', img: 'item-cheesecake.webp' },
+  ];
+  const offersList = () => (Array.isArray(menu?.offers) && menu.offers.length ? menu.offers : FALLBACK_OFFERS);
+  const copyCode = (c, b) => {
+    try { navigator.clipboard?.writeText(c); } catch {}
+    b.classList?.add('is-copied'); b.textContent = `Copied · ${c}`;
+    toast(`Copied ${c} — share at billing`);
+    setTimeout(() => { b.classList?.remove('is-copied'); b.textContent = `Copy ${c}`; }, 2e3);
+  };
+  const offersCarousel = () => h('section', { class: 'offers-section' },
+    h('div', { class: 'section-head' }, h('h2', {}, 'Special Offers'), h('button', { type: 'button', class: 'section-link', onclick: () => { activeTab = 'offers'; withVT(offersView); } }, 'See all →')),
+    h('div', { class: 'offers-carousel' }, offersList().map((o) => h('article', { class: 'offer-card', 'data-stage': o.stage || 'amber' },
+      h('div', { class: 'offer-copy' }, h('span', { class: 'offer-badge' }, o.badge || 'Dine-in'), h('div', {}, h('h3', { class: 'offer-title' }, o.title), h('p', { class: 'offer-sub' }, o.sub || '')), h('button', { type: 'button', class: 'offer-cta', onclick: (e) => copyCode(o.code, e.currentTarget || e.target) }, `Copy ${o.code}`)),
+      h('div', { class: 'offer-media' }, h('img', { src: `/assets/${o.img || 'hero-amber-pour.webp'}`, alt: '' }))))));
+  const navDock = (cur) => {
+    const q = count(), go = (d) => {
+      if (d === 'bag') return cartDialog();
+      if (d === 'status') { if (!lastOrder) return toast('Place an order to track status'); history.pushState({}, '', `/o/${lastOrder}`); return route(); }
+      activeTab = d; withVT(d === 'offers' ? offersView : menuView); window.scrollTo?.({ top: 0, behavior: reduced() ? 'auto' : 'smooth' });
+    };
+    const it = (id, ico, lbl, x) => h('button', { type: 'button', id: id === 'bag' ? 'dock-bag' : null, class: 'dock-item', 'aria-current': cur === id ? 'page' : null, 'aria-label': lbl, onclick: () => go(id) }, h('span', { class: 'dock-ico', 'data-ico': ico, 'aria-hidden': 'true' }), h('span', { class: 'dock-label' }, lbl), x);
+    return h('div', { class: 'nav-dock-wrap' }, h('nav', { class: 'nav-dock', 'aria-label': 'Primary' }, it('menu', 'menu', t('menu')), it('offers', 'offers', 'Offers', h('span', { class: 'dock-dot', 'aria-hidden': 'true' })), it('bag', 'bag', t('yourOrder'), h('span', { class: 'dock-badge', id: 'dock-badge', hidden: !q }, q || '')), it('status', 'status', t('progress'), lastOrder && h('span', { class: 'dock-dot', 'aria-hidden': 'true' }))));
+  };
+  function offersView() {
+    document.title = menu.store.name || t('menu');
+    const root = h('div', { class: 'wrap offers-page' }, header(), h('p', { class: 'offers-note' }, 'Copy a dine-in offer code and mention it to staff at billing.'), h('div', { class: 'offers-grid' }, offersList().map((o) => h('article', { class: 'offer-ticket', 'data-stage': o.stage || 'amber' }, h('div', { class: 'offer-ticket-head' }, h('span', { class: 'offer-badge' }, o.badge || 'Dine-in'), h('span', { class: 'offer-sub' }, 'Table QR')), h('div', {}, h('h3', { class: 'offer-title' }, o.title), h('p', { class: 'offer-sub' }, o.sub || '')), h('div', { class: 'offer-ticket-foot' }, h('span', { class: 'offer-code' }, o.code), h('button', { type: 'button', class: 'offer-cta', onclick: (e) => copyCode(o.code, e.currentTarget || e.target) }, `Copy ${o.code}`))))), h('div', { class: 'actions quick-actions' }, h('button', { type: 'button', class: 'btn primary', onclick: () => { activeTab = 'menu'; withVT(menuView); } }, `← ${t('menu')}`)));
+    app.replaceChildren(root); root.append(cartBar(), navDock('offers')); refreshCart();
+  }
+  function openQuiz() {
+    quizStep = 0; quizPick = ['', '', ''];
+    const qs = [
+      ['What\'s the vibe?', [['energy', 'Energy Boost', 'Bold & awake'], ['cozy', 'Chill & Cozy', 'Warm & slow'], ['hungry', 'Hungry Now', 'Full & savory'], ['treat', 'Sweet Treat', 'Indulge']]],
+      ['Hot, iced, or savory?', [['hot', 'Steaming Hot', 'Classic cup'], ['iced', 'Ice Cold', 'Crisp & cool'], ['savory', 'Fresh & Warm', 'Plate / bowl'], ['any', 'Surprise Me', 'Chef picks']]],
+      ['Favorite note?', [['roast', 'Bold Roast', 'Cocoa & coffee'], ['creamy', 'Silky & Sweet', 'Velvet'], ['spiced', 'Spiced Masala', 'Herbs & spice'], ['fresh', 'Light & Crisp', 'Tea & citrus']]],
+    ];
+    dialog('quizdlg', (body, node) => {
+      const draw = () => {
+        if (quizStep < 3) {
+          const [q, opts] = qs[quizStep];
+          return put(body, sheetHeading('quizdlg-title', 'Mood Pick', node, `Step ${quizStep + 1}/3`), h('div', { class: 'quiz-bars' }, [0, 1, 2].map((i) => h('span', { class: i <= quizStep ? 'on' : '' }))), h('h3', { class: 'quiz-q' }, q), h('div', { class: 'quiz-grid' }, opts.map(([id, l, s], i) => h('button', { type: 'button', class: quizPick[quizStep] === id ? 'quiz-card on' : 'quiz-card', onclick: () => { quizPick[quizStep] = id; draw(); } }, h('span', { class: 'quiz-dot', 'data-tint': String(i) }), h('strong', {}, l), h('span', { class: 'sub' }, s)))), h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'btn', disabled: !quizStep, onclick: () => { quizStep -= 1; draw(); } }, '←'), h('button', { type: 'button', class: 'btn primary', disabled: !quizPick[quizStep], onclick: () => { quizStep += 1; draw(); } }, quizStep === 2 ? 'Reveal' : 'Next →')));
+        }
+        const av = menu.products.filter((p) => p.available), m = av.find((p) => { const y = `${p.name} ${p.description || ''}`.toLowerCase(); return quizPick[0] === 'hungry' || quizPick[1] === 'savory' ? /meal|snack|bowl|club|sandwich|fries/.test(y) : quizPick[2] === 'spiced' ? /tea|chai|masala|spice/.test(y) : /coffee|latte|cap|brew/.test(y); }) || av[0];
+        if (!m) return closeDlg(node);
+        const mt = mediaMeta(m);
+        put(body, sheetHeading('quizdlg-title', 'Your Match', node, '96% Match'), h('div', { class: 'quiz-match', 'data-stage': mt.stage || 'matcha' }, h('span', { class: 'offer-badge' }, 'Brewed for you'), mt.src && h('img', { src: mt.src, alt: m.name }), h('h3', {}, m.name), h('span', {}, priceOf(m))), h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'btn', onclick: () => { quizStep = 0; quizPick = ['', '', '']; draw(); } }, 'Retake'), h('button', { type: 'button', class: 'btn primary', onclick: () => { closeDlg(node); productDialog(m); } }, 'Customize →')));
+      };
+      draw();
+    });
   }
 
   function menuView() {
@@ -374,22 +520,26 @@
     });
     const tabs = h('div', { class: 'tabs', role: 'group', 'aria-label': t('categories') });
     const list = h('main', { class: 'menu-grid', id: 'menu-items' });
-    const tools = h('div', { class: 'tools' }, h('div', { class: 'search-field' }, search));
-    root.append(tools, tabs, list);
+    const tools = h('div', { class: 'tools' },
+      h('div', { class: 'search-field' }, search),
+      h('button', { type: 'button', class: 'mood-btn', onclick: openQuiz }, 'Mood Pick'));
+    root.append(tools, offersCarousel(), tabs, list);
 
     const names = new Map(menu.categories.map((c) => [c.id, c]));
     const label = (c) => (c.parent_id && names.get(c.parent_id) ? `${names.get(c.parent_id).name} · ${c.name}` : c.name);
     const filters = [{ id: '', name: t('all') }, ...menu.categories];
     if (!filters.some((c) => c.id === category)) category = '';
-    const buttons = filters.map((c) => h('button', {
+    const buttons = filters.map((c, idx) => h('button', {
       type: 'button',
       'aria-controls': 'menu-items',
       onclick: () => {
         category = c.id;
-        renderList();
-        if (tools.getBoundingClientRect().top < 0) tools.scrollIntoView({ block: 'start' });
+        withVT(() => renderList());
+        if (tools.getBoundingClientRect && tools.getBoundingClientRect().top < 0) tools.scrollIntoView?.({ block: 'start' });
       },
-    }, c.id ? label(c) : c.name));
+    },
+      h('span', { class: 'cat-dot', 'data-tint': String(idx % 5), 'aria-hidden': 'true' }, Array.from((c.id ? label(c) : c.name).trim())[0]?.toUpperCase() || '★'),
+      c.id ? label(c) : c.name));
     tabs.append(...buttons);
     const results = h('div', { class: 'visually-hidden', role: 'status' });
     root.append(results);
@@ -416,7 +566,7 @@
     }
     renderList();
     app.replaceChildren(root);
-    root.append(cartBar());
+    root.append(cartBar(), navDock('menu'));
     refreshCart();
   }
 
@@ -427,14 +577,24 @@
     return live.length > 1 ? t('from', { price: money(lowest) }) : money(lowest);
   }
 
+  function mediaMeta(p) {
+    const byId = { 'prod-express-meal': ['item-paneer-bowl.webp', 'rose'], 'prod-express-snack': ['item-snack-club.webp', 'snack'], 'prod-express-tea': ['item-masala-chai.webp', 'amber'], 'prod-express-coffee': ['item-oat-cappuccino.webp', 'matcha'] }[p.id];
+    const y = `${p.name} ${p.description || ''}`.toLowerCase();
+    const pick = byId || (/matcha/.test(y) ? ['item-iced-matcha.webp', 'sage'] : /cold\s*brew|iced/.test(y) ? ['item-cold-brew.webp', 'blue'] : /croissant|pastry/.test(y) ? ['item-croissant.webp', 'lilac'] : /cheesecake|cake|berry/.test(y) ? ['item-cheesecake.webp', 'berry'] : /cappuccino|espresso|latte|coffee/.test(y) ? ['item-oat-cappuccino.webp', 'matcha'] : /chai|tea/.test(y) ? ['item-masala-chai.webp', 'amber'] : /paneer|bowl|meal|rice/.test(y) ? ['item-paneer-bowl.webp', 'rose'] : /snack|club|sandwich|fries/.test(y) ? ['item-snack-club.webp', 'snack'] : null);
+    const st = ['matcha', 'blue', 'gold', 'rose', 'sage', 'lilac'];
+    return { stage: pick ? pick[1] : st[Math.abs(String(p.id).charCodeAt(0) || 0) % 6], src: p.has_image ? `/api/v1/images/${encodeURIComponent(p.id)}?v=${p.image_version}` : pick ? `/assets/${pick[0]}` : null };
+  }
+
   function productCard(product) {
     const usable = product.available && (!product.variants.length || product.variants.some((v) => v.available));
+    const meta = mediaMeta(product);
     return h(
       'button',
       {
         type: 'button',
         class: 'item',
         'data-usable': usable ? '1' : '0',
+        'data-stage': meta.stage,
         disabled: !usable || locked(),
         onclick: () => {
           if (usable && !locked()) productDialog(product);
@@ -455,25 +615,14 @@
 
   function productMedia(product, className) {
     const art = h('span', { class: 'item-art' }, Array.from(product.name.trim())[0]?.toLocaleUpperCase(language));
-    const sample = !product.has_image && {
-      'prod-express-meal': 'item-paneer-bowl.webp',
-      'prod-express-snack': 'item-snack-club.webp',
-      'prod-express-tea': 'item-masala-chai.webp',
-      'prod-express-coffee': 'item-oat-cappuccino.webp',
-    }[product.id];
-    const stage = {
-      'prod-express-meal': 'rose',
-      'prod-express-snack': 'amber',
-      'prod-express-tea': 'amber',
-      'prod-express-coffee': 'matcha',
-    }[product.id];
-    const photo = (product.has_image || sample) && h('img', {
-      src: product.has_image ? `/api/v1/images/${encodeURIComponent(product.id)}?v=${product.image_version}` : `/assets/${sample}`,
+    const meta = mediaMeta(product);
+    const photo = meta.src && h('img', {
+      src: meta.src,
       alt: '',
-      loading: className === 'item-media' ? 'lazy' : 'eager',
+      loading: 'eager',
       onerror: (event) => event.target.remove(),
     });
-    return h('span', { class: className, 'aria-hidden': 'true', 'data-stage': sample ? stage : null }, art, photo);
+    return h('span', { class: className, 'aria-hidden': 'true', 'data-stage': meta.stage }, art, photo);
   }
 
   function cartBar() {
@@ -515,7 +664,13 @@
       bar.querySelector('.bar-copy').textContent = quantity ? t('viewOrder', { count: quantity }) : '';
       const price = bar.querySelector('.bar-price');
       setHidden(price, quote?.total === undefined);
-      price.textContent = quote?.total === undefined ? '' : money(quote.total);
+      bar.querySelector('.bar-price').textContent = quote?.total === undefined ? '' : money(quote.total);
+    }
+    const dockBadge = document.getElementById('dock-badge');
+    if (dockBadge) {
+      const q = count();
+      setHidden(dockBadge, !q);
+      dockBadge.textContent = q ? String(q) : '';
     }
     const open = document.getElementById('cartdlg');
     if (open) fillCart(open.querySelector('.dlg'));
@@ -526,6 +681,7 @@
     const body = h('div', { class: 'dlg' });
     const node = h('dialog', { id, 'aria-labelledby': `${id}-title` }, body);
     node.addEventListener('close', () => node.remove());
+    node.addEventListener('cancel', (ev) => { ev.preventDefault?.(); closeDlg(node); });
     document.body.append(node);
     build(body, node);
     node.showModal();
@@ -535,20 +691,33 @@
   function sheetHeading(id, title, node, context) {
     return h('div', { class: 'sheet-heading' },
       h('div', {}, h('h2', { id }, title), context && h('p', { class: 'sub' }, context)),
-      h('button', { class: 'close', type: 'button', 'aria-label': t('close'), onclick: () => node.close() }, '×'));
+      h('button', { class: 'close', type: 'button', 'aria-label': t('close'), onclick: () => closeDlg(node) }, '×'));
   }
 
   function productDialog(product) {
-    const heading = (node) => sheetHeading('productdlg-title', product.name, node, priceOf(product));
+    const meta = mediaMeta(product);
+    const wm = product.name.toUpperCase();
+    const poster = (node) => h('div', { class: 'product-poster', 'data-stage': meta.stage },
+      h('button', { class: 'product-close', type: 'button', 'aria-label': t('close'), onclick: () => closeDlg(node) }, '×'),
+      h('div', { class: 'poster-watermark', 'aria-hidden': 'true' }, h('span', {}, wm), h('span', {}, wm), h('span', {}, wm)),
+      productMedia(product, 'product-hero'));
+    const bento = h('div', { class: 'bento-stats' },
+      h('div', { class: 'bento-card' }, h('strong', {}, priceOf(product)), h('span', {}, product.variants.length ? `${product.variants.length} ${t('size')}` : t('menu'))),
+      h('div', { class: 'bento-card' }, h('strong', {}, product.available ? 'Fresh' : t('soldOut')), h('span', {}, menu.store.name)));
+    const headBlock = h('div', { class: 'product-head' },
+      h('div', {}, h('span', { class: 'product-kicker' }, menu.store.name), h('h2', { id: 'productdlg-title' }, product.name)),
+      h('span', { class: 'product-price' }, priceOf(product)));
     const description = product.description && h('p', { class: 'description' }, product.description);
     const details = [...product.dietary_tags, ...product.tags].map((label) => h('span', { class: 'tag' }, label));
     if (!orderable()) {
       const message = table?.closed ? errorKey(table.closed)
         : menu.store.ordering.mode === 'menu_only' ? 'err.menu_only' : 'scanToOrder';
       dialog('productdlg', (body, node) => put(body,
-        heading(node), productMedia(product, 'product-hero'), description,
-        details.length > 0 && h('div', { class: 'item-tags' }, details),
-        h('p', { class: 'notice' }, t(message)),
+        poster(node),
+        h('div', { class: 'product-body' },
+          headBlock, bento, description,
+          details.length > 0 && h('div', { class: 'item-tags' }, details),
+          h('p', { class: 'notice' }, t(message))),
       ));
       return;
     }
@@ -562,32 +731,26 @@
       const activeGroups = [];
       const addonSteppers = [];
       const sections = [];
+      let variantTrack = null;
       if (product.variants.length) {
-        sections.push(
-          h(
-            'fieldset',
-            {},
-            h('legend', {}, t('size'), ' ', h('small', {}, t('required'))),
-            product.variants.map((v) =>
-              h(
-                'label',
-                { class: 'opt' },
-                h('input', {
-                  type: 'radio',
-                  name: 'variant',
-                  checked: variantId === v.id ? true : null,
-                  disabled: v.available ? null : true,
-                  onchange: () => {
-                    variantId = v.id;
-                    sync();
-                  },
-                }),
-                h('span', { class: 'grow' }, v.name, v.available ? '' : ` — ${t('soldOut')}`),
-                h('span', {}, money(v.price)),
-              ),
-            ),
-          ),
-        );
+        variantTrack = h('div', { class: 'pill-track' },
+          h('span', { class: 'sliding-thumb', 'aria-hidden': 'true' }),
+          product.variants.map((v) =>
+            h('label', { class: 'pill-opt' },
+              h('input', {
+                type: 'radio',
+                name: 'variant',
+                checked: variantId === v.id ? true : null,
+                disabled: v.available ? null : true,
+                onchange: () => {
+                  variantId = v.id;
+                  sync();
+                  syncThumb(variantTrack);
+                },
+              }),
+              h('span', {}, v.name),
+              h('small', {}, v.available ? money(v.price) : t('soldOut')))));
+        sections.push(h('fieldset', {}, h('legend', {}, t('size'), ' ', h('small', {}, t('required'))), variantTrack));
       }
       for (const id of product.addon_group_ids) {
         const group = allGroups.get(id);
@@ -695,33 +858,39 @@
           });
           cart.ref = '';
           saveCart();
-          node.close();
+          closeDlg(node);
           scheduleQuote();
+          flyToBag(addBtn);
+          bumpBadge();
+          toast(`${quantity}× ${product.name}`);
         },
       }, t('addToOrder'));
 
       put(
         body,
-        heading(node),
-        productMedia(product, 'product-hero'),
-        description,
-        details.length > 0 && h('div', { class: 'item-tags' }, details),
-        ...sections,
-        h('label', { class: 'field' }, h('span', {}, t('instructions')), h('textarea', {
-          rows: 2,
-          maxlength: 500,
-          placeholder: t('instructionsHint'),
-          value: note,
-          oninput: (event) => {
-            note = event.target.value;
-          },
-        })),
-        h('div', { class: 'sheet-footer' },
-          problemNotice,
-          h('div', { class: 'sheet-actions' },
-            h('div', { class: 'stepper', role: 'group', 'aria-label': t('quantity') }, qtyLess, qtyOut, qtyMore),
-            addBtn)),
+        poster(node),
+        h('div', { class: 'product-body' },
+          headBlock,
+          bento,
+          description,
+          details.length > 0 && h('div', { class: 'item-tags' }, details),
+          ...sections,
+          h('label', { class: 'field' }, h('span', {}, t('instructions')), h('textarea', {
+            rows: 2,
+            maxlength: 500,
+            placeholder: t('instructionsHint'),
+            value: note,
+            oninput: (event) => {
+              note = event.target.value;
+            },
+          })),
+          h('div', { class: 'sheet-footer' },
+            problemNotice,
+            h('div', { class: 'sheet-actions' },
+              h('div', { class: 'stepper', role: 'group', 'aria-label': t('quantity') }, qtyLess, qtyOut, qtyMore),
+              addBtn))),
       );
+      window.requestAnimationFrame?.(() => syncThumb(variantTrack));
 
       const sync = () => {
         const problems = [];
@@ -785,6 +954,7 @@
         (asks.ask_phone || asks.phone_required) && h('label', { class: 'field' }, h('span', {}, t('phone'), asks.phone_required ? '' : ` (${t('optional')})`), h('input', { name: 'phone', type: 'tel', maxlength: 30, autocomplete: 'tel', value: cart.phone, required: asks.phone_required ? true : null, oninput: onField('phone') })),
         h('label', { class: 'field' }, h('span', {}, t('orderNote')), h('textarea', { name: 'note', rows: 2, maxlength: 500, value: cart.note, oninput: onField('note') })),
         paymentChoice(onField),
+        h('p', { class: 'cart-promo-note' }, 'Have a venue offer code (FIRST40, COMBO25, SIP30, SWEET50)? Mention it to staff when settling your table bill.'),
         h('p', { class: 'sub' }, asks.pay_note || t('payLater')),
         h('div', { class: 'sheet-footer cart-footer' },
           h('p', { class: 'notice error', id: 'carterr', hidden: true, role: 'alert' }),
@@ -914,17 +1084,20 @@
       return showError(errorText(result));
     }
     const placed = result.data.order_token;
+    lastOrder = placed;
+    celebrate = true;
     setSession('flo:table', token);
+    setSession('flo:last_order', placed);
     cancelQuote();
     cart = { ref: '', uncertain: false, lines: [], note: '', name: cart.name, phone: cart.phone, payment: 'pay_later' };
     saveCart();
-    document.getElementById('cartdlg')?.close();
+    closeDlg(document.getElementById('cartdlg'));
     if (typeof result.data.checkout_url === 'string' && /^https:\/\//.test(result.data.checkout_url)) {
       location.assign(result.data.checkout_url);
       return;
     }
     history.pushState({}, '', `/o/${placed}`);
-    route();
+    withVT(() => route(), 'tab');
   }
 
   /** The payment choice the store still offers; a stale choice falls back to paying later. */
@@ -1045,6 +1218,7 @@
         state.manual_payment && ['received', 'accepted'].includes(state.status) && manualPanel(orderToken, state.manual_payment, draw, state),
         backLink(),
       );
+      if (celebrate) { celebrate = false; burstConfetti(); }
     };
 
     const poll = async () => {
@@ -1147,7 +1321,8 @@
     cart.uncertain = Boolean(cart.uncertain && cart.ref && rawLines.length);
     const known = products();
     cart.lines = cart.uncertain ? rawLines : rawLines.filter((line) => known.has(line.product_id));
-    menuView();
+    if (activeTab === 'offers') offersView();
+    else menuView();
     if (cart.lines.length) scheduleQuote();
   }
 

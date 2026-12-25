@@ -40,7 +40,7 @@ const LANGUAGE_FILE = /^[a-z]{2,3}(-[a-z]{2,4})?$/;
 
 const PAGE_HEADERS = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-store',
@@ -248,8 +248,11 @@ export class PublicSite {
     } else if (name === 'cafe-cover.webp') {
       type = 'image/webp';
       file = name;
-    } else if (/^(?:hero-amber-pour|item-paneer-bowl|item-snack-club|item-masala-chai|item-oat-cappuccino)\.webp$/.test(name)) {
+    } else if (/^(?:hero-amber-pour|item-paneer-bowl|item-snack-club|item-masala-chai|item-oat-cappuccino|item-iced-matcha|item-cold-brew|item-croissant|item-cheesecake)\.webp$/.test(name)) {
       type = 'image/webp';
+      file = name;
+    } else if (/^fonts\/(?:anton|plus-jakarta-sans)-latin(?:-ext)?\.woff2$/.test(name)) {
+      type = 'font/woff2';
       file = name;
     } else {
       const match = /^i18n\/([a-z]{2,3}(?:-[a-z]{2,4})?)\.json$/.exec(name);

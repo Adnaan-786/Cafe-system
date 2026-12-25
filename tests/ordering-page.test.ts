@@ -478,7 +478,7 @@ async function main() {
     200,
     'the styles are served',
   );
-  result = await asStore('GET', '/assets/editorial.css?v=3');
+  result = await asStore('GET', '/assets/editorial.css?v=4');
   assertEqualOrThrow(result.status, 200, 'the customer redesign styles are served');
   assertEqualOrThrow(result.headers['content-type'], 'text/css; charset=utf-8', 'the redesign has its CSS MIME type');
   for (const image of [
@@ -487,10 +487,24 @@ async function main() {
     'item-snack-club',
     'item-masala-chai',
     'item-oat-cappuccino',
+    'item-iced-matcha',
+    'item-cold-brew',
+    'item-croissant',
+    'item-cheesecake',
   ]) {
     result = await asStore('GET', `/assets/${image}.webp`);
     assertEqualOrThrow(result.status, 200, `${image} is served`);
     assertEqualOrThrow(result.headers['content-type'], 'image/webp', `${image} has its image MIME type`);
+  }
+  for (const font of [
+    'anton-latin',
+    'anton-latin-ext',
+    'plus-jakarta-sans-latin',
+    'plus-jakarta-sans-latin-ext',
+  ]) {
+    result = await asStore('GET', `/assets/fonts/${font}.woff2`);
+    assertEqualOrThrow(result.status, 200, `${font} is served`);
+    assertEqualOrThrow(result.headers['content-type'], 'font/woff2', `${font} has its woff2 MIME type`);
   }
   result = await asStore('GET', '/assets/cafe-cover.webp');
   assertEqualOrThrow(result.status, 200, 'the café cover is served by the ordering gateway');
