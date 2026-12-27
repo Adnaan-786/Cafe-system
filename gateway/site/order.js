@@ -1215,38 +1215,45 @@
  }
  function mountOnboarding() {
   if (obDone || !window.matchMedia || !window.requestAnimationFrame || !document.body?.classList) return;
-  const force = /[?&]intro=1(?:&|$)/.test(location.search || '');
-  if (!force && getSession('flo:ob') === '1') { obDone = true; return; }
+  if (!/[?&]intro=1(?:&|$)/.test(location.search || '') && getSession('flo:ob') === '1') { obDone = true; return; }
   obDone = true;
-  const where = tableLabel() || menu.store.name || t('menu');
+  const where = tableLabel() || menu.store.name || t('menu'), AH = { 'aria-hidden': 'true' };
+  const br = (s) => s.split('\n').flatMap((ln, k) => (k ? [h('br'), ln] : [ln]));
+  const sp = (c, t) => h('span', { class: c, ...AH }, t);
   const slides = [
-   { wm: 'TABLE', kicker: where, title: 'YOUR TABLE\nIS READY', desc: 'QR recognized. Browse, customize, and send orders straight to our kitchen.', img: 'hero-amber-pour.webp' },
-   { wm: 'OFFERS', kicker: 'Crafted & deals', title: 'SIP SMART,\nSAVE MORE', desc: 'Pick size, milk & add-ons. Spot dine-in offers made for your table.', img: 'item-oat-cappuccino.webp', chips: ['FIRST40 · ₹40 OFF', 'COMBO25 · 25% OFF'] },
-   { wm: 'LIVE', kicker: 'Real-time updates', title: 'BREW BAR TO\nYOUR TABLE', desc: 'Track every round live and call a waiter or request your bill anytime.', img: 'item-paneer-bowl.webp', rail: true },
+   { wm: 'POUR', k: where, t: 'YOUR TABLE\nIS POURED', d: 'QR scanned and seated. Browse, customize & send rounds straight to the bar.', img: 'hero-amber-pour.webp', peek: 'Iced Pour · Freshly Brewed', st: 'FRESH\nROAST' },
+   { wm: 'DEALS', k: 'Crafted & deals', t: 'SIP SMART\nSAVE MORE', d: 'Pick size, milk & add-ons. Tear-off dine-in offers made for your table.', img: 'item-oat-cappuccino.webp', tk: [['FIRST40', '₹40 OFF'], ['COMBO25', '25% OFF']], sm: 1 },
+   { wm: 'SERVED', k: 'Bar to table', t: 'FRESH FROM\nOUR KITCHEN', d: 'Follow every pour live, call a waiter, or ask for your bill in one tap.', img: 'item-paneer-bowl.webp', ch: 1, sm: 1 },
   ];
   let idx = 0;
   const dots = slides.map((_, i) => h('button', { type: 'button', class: i ? 'ob-dot' : 'ob-dot on', 'aria-label': `Slide ${i + 1}`, onclick: () => goSlide(i) }));
-  const cta = h('button', { type: 'button', class: 'ob-cta', onclick: () => (idx < 2 ? goSlide(idx + 1) : finish()) }, 'Next →');
-  const track = h('div', { class: 'ob-track', onscroll: () => {
-   if (!track.clientWidth) return;
-   const n = Math.max(0, Math.min(2, Math.round(track.scrollLeft / track.clientWidth)));
-   if (n !== idx) { idx = n; sync(); }
-  } }, slides.map((s, i) => h('section', { class: 'ob-slide', 'data-s': String(i) },
-   h('span', { class: 'ob-wm', 'aria-hidden': 'true' }, s.wm),
+  const count = sp('ob-counter', '01 / 03');
+  const cta = h('button', { type: 'button', class: 'ob-cta', onclick: () => (idx < 2 ? goSlide(idx + 1) : finish()) }, h('span', {}, 'Next →'));
+  const els = slides.map((s, i) => h('section', { class: 'ob-slide', 'data-s': String(i), 'data-in': i ? '0' : '1' },
+   sp('ob-wm', s.wm),
    h('div', { class: 'ob-stage' },
-    h('span', { class: 'ob-morph', 'aria-hidden': 'true' }),
-    h('img', { class: 'ob-img', src: `/assets/${s.img}`, alt: '' }),
-    s.chips && h('span', { class: 'ob-float-chip c1' }, s.chips[0]),
-    s.chips && h('span', { class: 'ob-float-chip c2' }, s.chips[1])),
-   s.rail && h('div', { class: 'ob-mini-rail' }, h('span', { class: 'on' }, 'Sent'), h('span', { class: 'on' }, 'Brewing'), h('span', {}, 'Table')),
-   h('div', { class: 'ob-copy' },
-    h('span', { class: 'ob-kicker' }, s.kicker),
-    h('h2', { class: 'ob-title' }, ...s.title.split('\n').flatMap((ln, k) => (k ? [h('br'), ln] : [ln]))),
-    h('p', { class: 'ob-desc' }, s.desc)))));
+    sp('ob-glow'), sp('ob-bean b1'), sp('ob-bean b2'),
+    s.sm && h('div', { class: 'ob-steam', ...AH }, h('i'), h('i'), h('i')),
+    h('div', { class: 'ob-hero-wrap' }, h('img', { class: 'ob-img', src: `/assets/${s.img}`, alt: '' })),
+    s.st && h('span', { class: 'ob-stamp', ...AH }, ...br(s.st)),
+    s.peek && h('div', { class: 'ob-peek' }, sp('ob-peek-dot'), s.peek),
+    s.tk && s.tk.map(([c, o], k) => h('div', { class: `ob-ticket t${k + 1}` }, h('b', {}, c), h('span', {}, o))),
+    s.ch && h('div', { class: 'ob-chit' },
+     h('div', { class: 'ob-chit-hd' }, h('b', {}, '#014'), h('span', {}, where)),
+     h('div', { class: 'ob-chit-rail' }, h('i', { class: 'ob-chit-wire' }), h('span', { class: 'on' }, 'Sent'), h('span', { class: 'on cur' }, 'Brewing'), h('span', {}, 'Table')))),
+   h('div', { class: 'ob-copy' }, h('span', { class: 'ob-kicker' }, s.k), h('h2', { class: 'ob-title' }, ...br(s.t)), h('p', { class: 'ob-desc' }, s.d))));
+  const track = h('div', { class: 'ob-track', role: 'region', 'aria-label': 'Welcome highlights', onscroll: () => {
+   const w = track.clientWidth; if (!w) return;
+   layer.style?.setProperty('--sp', String(Math.max(0, Math.min(1, track.scrollLeft / (w * 2)))));
+   const n = Math.max(0, Math.min(2, Math.round(track.scrollLeft / w)));
+   if (n !== idx) { idx = n; sync(); }
+  } }, els);
   const sync = () => {
    dots.forEach((d, i) => d.classList.toggle('on', i === idx));
+   els.forEach((el, i) => { el.dataset.in = i === idx ? '1' : '0'; });
+   count.textContent = `0${idx + 1} / 03`;
    cta.classList.toggle('is-final', idx === 2);
-   cta.textContent = idx === 2 ? 'Start Ordering →' : 'Next →';
+   cta.firstChild.textContent = idx === 2 ? 'Start Ordering →' : 'Next →';
   };
   const goSlide = (n) => {
    idx = n; sync();
@@ -1254,18 +1261,15 @@
   };
   const layer = h('div', { class: 'ytc-onboard', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Welcome' },
    h('div', { class: 'ob-frame' },
-    h('div', { class: 'ob-top' },
-    h('span', { class: 'ob-table-chip' }, where),
-    h('button', { type: 'button', class: 'ob-skip', onclick: () => finish() }, 'Skip')),
+    h('div', { class: 'ob-progress', ...AH }, h('i')),
+    h('div', { class: 'ob-top' }, h('span', { class: 'ob-table-chip' }, where), h('button', { type: 'button', class: 'ob-skip', onclick: () => finish() }, 'Skip')),
     track,
-    h('div', { class: 'ob-dock' },
-    h('div', { class: 'ob-dots' }, dots[0], h('span', { class: 'ob-dot-star', 'aria-hidden': 'true' }), dots[1], dots[2]),
-    cta)));
+    h('div', { class: 'ob-dock' }, h('div', { class: 'ob-meta' }, h('div', { class: 'ob-dots' }, dots[0], sp('ob-dot-star'), dots[1], dots[2]), count), cta)));
   const finish = () => {
    setSession('flo:ob', '1');
    document.removeEventListener?.('keydown', onKey);
    layer.classList.add('is-leaving');
-   setTimeout(() => { layer.remove(); document.body.classList.remove('ob-lock'); }, reduced() ? 140 : 620);
+   setTimeout(() => { layer.remove(); document.body.classList.remove('ob-lock'); }, reduced() ? 140 : 680);
   };
   const onKey = (e) => {
    if (e.key === 'Escape') finish();
@@ -1277,19 +1281,23 @@
   document.addEventListener?.('keydown', onKey);
   let cDone = false;
   const peel = () => {
-   if (cDone) return;
-   cDone = true;
+   if (cDone) return; cDone = true;
    curtain.classList.add('is-done');
-   setTimeout(() => curtain.remove(), reduced() ? 140 : 700);
+   setTimeout(() => curtain.remove(), reduced() ? 160 : 900);
   };
   const curtain = h('div', { class: 'ytc-curtain', 'aria-label': 'Opening', onclick: peel },
-   h('div', { class: 'curtain-emblem-wrap' }, h('span', { class: 'curtain-blob' }), h('span', { class: 'curtain-star' })),
+   sp('curtain-wave'),
+   h('div', { class: 'curtain-cup-stage', ...AH },
+    sp('curtain-seal'), sp('curtain-stream'),
+    h('div', { class: 'curtain-steam' }, h('i'), h('i'), h('i')),
+    h('div', { class: 'curtain-cup' }, h('div', { class: 'curtain-bowl' }, sp('curtain-crema'), sp('curtain-sheen')), sp('curtain-handle')),
+    sp('curtain-saucer')),
    h('div', { class: 'curtain-title-mask' }, h('h1', { class: 'curtain-title' }, menu.store.name || 'YTC CAFE')),
+   sp('curtain-tagline', 'Roasted · Poured · Table Side'),
    h('span', { class: 'curtain-sub' }, where),
-   h('div', { class: 'curtain-bar' }, h('span')),
    h('span', { class: 'curtain-skip' }, 'Tap to skip'));
   document.body.append(curtain);
-  setTimeout(peel, reduced() ? 160 : 1380);
+  setTimeout(peel, reduced() ? 180 : 1950);
  }
  async function route() {
   const seq = ++routeSeq;
