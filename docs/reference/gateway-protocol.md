@@ -57,11 +57,30 @@ These go to the gateway's own host, `GATEWAY_HOST`. On any other host they answe
 | `POST /v1/pos/verify` | credential | Runs the domain checks and answers like status. `429` `verify_too_soon`; `503` `gateway_full` |
 | `DELETE /v1/pos/enrollment` | credential | `{ revoked: true }`. Closes the connection, clears queued webhooks, and forgets the store. |
 | `GET /v1/tls/allow?domain=&key=` | `GATEWAY_TLS_ASK_KEY` | `200` when the domain is verified or is the gateway's own host, else `403`. For the TLS proxy's on-demand certificate check. |
-| `GET /v1/admin/stores` | `GATEWAY_ADMIN_TOKEN` | `{ stores }`: domain, plan, checks, whether connected. No secrets. |
-| `PUT /v1/admin/plan` | `GATEWAY_ADMIN_TOKEN` | Body `{ domain, plan }`, `plan` being `free` or `paid`. |
+| `GET /admin` | none | Operator console shell; API data still requires an authenticated administrator. |
+| `POST /v1/admin/login` | none | Email/password login against `dawn_admin_users`; returns an eight-hour bearer session token. |
+| `POST /v1/admin/logout` | admin bearer | Revokes a database session token. |
+| `GET /v1/admin/stores` | admin bearer | `{ stores }`: id, domain, plan, checks, connection, subscription and derived state. No credentials. |
+| `PUT /v1/admin/plan` | admin bearer | Body `{ domain, plan }`, `plan` being `free` or `paid`. |
+| `PUT /v1/admin/subscription` | admin bearer | Set `{ domain, monthly_price_paise, paid_through, grace_days, suspended, features }`. `paid_through` is an inclusive UTC date; grace is 0–30 days. A change reconnects the POS to refresh its local policy. |
+| `GET /v1/admin/finance` | admin bearer | Ledger and totals in paise: payments, refunds, costs, cash margin, and penalties assessed. |
+| `POST /v1/admin/finance` | admin bearer | Append a payment, expense, penalty, or refund with `{ idempotency_key, domain?, kind, amount_paise, note }`; a payment may also carry `paid_through` to renew the subscription in the same registry write. Reusing a key returns the original entry or `409` if the amount or other fields changed. |
 | `GET /healthz` | none | `{ ok: true }` |
 
 `dns` and `tls` are `unknown`, `pending`, `ok` or `failed`. The gateway is the authority on both.
+An admin bearer may be the configured `GATEWAY_ADMIN_TOKEN` or a database session token. Account
+passwords are stored as scrypt hashes in Neon PostgreSQL; session tokens are stored as SHA-256
+hashes and expire after eight hours. Admin API login is disabled without `GATEWAY_DATABASE_URL`.
+
+Subscription features currently cover `online_ordering`, `integrations`, `inventory`,
+`reports`, and the separate `whatsapp` add-on. Hosted requests are gated at the gateway; the
+inventory workspace, report, and WhatsApp APIs are gated in the desktop POS. Product catalogue
+stock fields remain part of product editing, so the inventory switch does not isolate every stock
+operation. An unconfigured subscription leaves existing store behavior in place.
+Payment webhooks and existing order tracking remain available during a subscription lock so
+in-flight payments and orders can settle.
+Ledger payments and refunds affect cash margin; assessed penalties do not become revenue until
+payment is recorded. The gateway does not collect money automatically.
 
 **Domain checks.** The domain is `ok` when every CNAME points to the gateway host (or, when no
 CNAME exists and `GATEWAY_PUBLIC_IPS` is configured, both A and AAAA lookups complete without
@@ -251,20 +270,21 @@ management paths do not exist on a store's domain.
 A customer's request carries a code or an order token and never a price, a name for a product or any
 field not listed; items name products, variants and add-ons by id and a quantity. A body must be JSON
 (`415` otherwise) and at most 64 KiB (`413`). The order token is the order's `gateway_order_id`, 128
-random bits, and the gateway keeps it, the table it was for and the latest status in memory for 48
-hours. A gateway that restarts loses them, answers the next `hello` with `resync: true`, and the POS
-then sends every recent order's status again. The gateway holds no customer name, phone or order
-contents beyond forwarding and confirmation. Only an unconfirmed submission with an uncertain reply
-may remain briefly in memory (up to an hour) for immediate retry; it is cleared on confirmation or
-expiry and never written to disk.
+random bits. Before forwarding a checkout, the gateway saves the store's hashed client reference,
+order token, request fingerprint and creation time for 48 hours. A retry after a restart uses the
+same token so that the POS can recognize the order. A restart clears the in-memory table and status
+cache. After `hello` with `resync: true`, the POS republishes recent statuses. An unconfirmed
+submission may stay in memory for up to an hour for an immediate retry. Checkout references do not
+store the customer name, phone, items, note or payment details.
 
-The page's limits, per client address: 6 orders, 30 quotes, 10 help requests, 60 code lookups and 120
-order lookups a minute, and 30 unknown codes a minute (then every code lookup is refused). Per code:
-one new order every 15 seconds and one help request of a kind a minute. Refusals are `429`
-`rate_limited` or `slow_down`. The gateway sends a content policy that allows only its own script and
-styles, no referrer, and no caching of pages or answers.
+The page allows 60 order requests per minute per store and client address, plus 120 quotes,
+120 code lookups, 600 order lookups, 10 help requests and 30 unknown codes per minute per address.
+A table or counter code can start 20 independent checkouts per minute. Help requests still have a
+one-minute cooldown per code and request kind. The POS accepts up to 12 pending QR orders per table
+and 100 pending orders across the inbox. The gateway sends a content policy that allows only its own
+script and styles, no referrer, and no caching of pages or answers.
 
-The gateway limits each client address to 120 public requests and 300 API requests a minute, and
+The gateway limits each client address to 600 public requests per store and 300 API requests a minute, and
 stops forwarding API requests from an address that has failed authentication 10 times in a minute. It
 refuses bodies over 256 KiB, sets `Cache-Control: no-store`, and forwards a key only when it has the
 `flo_ik_` shape. The client address is the socket address, or the last `X-Forwarded-For` entry when

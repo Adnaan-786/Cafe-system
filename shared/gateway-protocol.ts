@@ -14,7 +14,7 @@ export const GATEWAY_VERIFY_PATH = '/v1/pos/verify';
 export const GATEWAY_REVOKE_PATH = '/v1/pos/enrollment';
 
 /** The gateway a store uses unless its owner enters another. */
-export const DEFAULT_GATEWAY_URL = 'https://blue.flopos.com';
+export const DEFAULT_GATEWAY_URL = 'https://cafe-system-upwc.onrender.com';
 
 /** A free store has traffic limits; an operator moves a store to the paid plan. */
 export const GATEWAY_PLANS = ['free', 'paid'] as const;
@@ -125,6 +125,7 @@ export type HelloReply = {
   /** True when the gateway holds no menu or order state for this store. */
   resync: boolean;
   server_time: string;
+  subscription?: import('./subscription').Subscription | null;
 };
 
 export type StoreStatus = {

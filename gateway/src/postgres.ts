@@ -1,15 +1,17 @@
 import { Pool } from 'pg';
+import { postgresAdminUsers, type AdminUserStore } from './admin-auth';
 import { CHECKOUT_REF_TTL_MS, type CheckoutRef, type CheckoutRefs } from './checkout-refs';
-import type { StorePersistence, StoreRecord } from './store';
+import type { LedgerEntry, StorePersistence, StoreRecord } from './store';
 import type { QueuedWebhook, WebhookPersistence } from './webhooks';
 
-type RegistryData = { stores: StoreRecord[] };
+type RegistryData = { stores: StoreRecord[]; ledger?: LedgerEntry[] };
 
 export async function openPostgres(url: string): Promise<{
   pool: Pool;
   stores: StorePersistence;
   webhooks: WebhookPersistence;
   checkoutRefs: CheckoutRefs;
+  adminUsers: AdminUserStore;
 }> {
   const pool = new Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 10_000 });
   try {
@@ -17,6 +19,21 @@ export async function openPostgres(url: string): Promise<{
       CREATE TABLE IF NOT EXISTS flocafe_gateway_state (
         name text PRIMARY KEY,
         value jsonb NOT NULL
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS dawn_admin_users (
+        email text PRIMARY KEY,
+        password_hash text NOT NULL,
+        active boolean NOT NULL DEFAULT true,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS dawn_admin_sessions (
+        token_hash text PRIMARY KEY,
+        email text NOT NULL REFERENCES dawn_admin_users(email) ON DELETE CASCADE,
+        expires_at timestamptz NOT NULL
       )
     `);
     await pool.query(`
@@ -126,5 +143,5 @@ export async function openPostgres(url: string): Promise<{
     },
   };
 
-  return { pool, stores, webhooks, checkoutRefs };
+  return { pool, stores, webhooks, checkoutRefs, adminUsers: postgresAdminUsers(pool) };
 }

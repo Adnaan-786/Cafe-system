@@ -1,5 +1,6 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import { changeContextMiddleware, forwardedAttributionHeaders } from './services/change-context';
+import { subscriptionAccessMiddleware } from './services/subscription-access';
 import cors from 'cors';
 import expressRateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
@@ -254,6 +255,7 @@ export function startServerApp(): Promise<void> {
       next();
     });
     app.use(databaseMaintenanceMiddleware);
+    app.use(subscriptionAccessMiddleware);
     app.use(changeContextMiddleware('server_app'));
     app.use('/api', rateLimit({ windowMs: 60 * 1000, max: 150 }));
 

@@ -64,3 +64,11 @@ export const publicLookup: net.LookupFunction = createPublicLookupGuard({
   isPublicAddress,
   createError: () => new OutboundUrlError('The address resolves to a private network'),
 }) as net.LookupFunction;
+
+/** DNS64 answers can accompany public A records; pin the gateway to a checked A record then. */
+export const publicGatewayLookup: net.LookupFunction = (hostname, options, callback) => {
+  publicLookup(hostname, options, (error, address, family) => {
+    if (!error) return callback(null, address, family);
+    publicLookup(hostname, { ...options, family: 4 }, callback);
+  });
+};

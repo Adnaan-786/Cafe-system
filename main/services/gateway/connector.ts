@@ -38,7 +38,7 @@ import {
 import type { ChannelOrderSubmission } from '../../../shared/channel-orders';
 import { getDatabase, onDatabaseReplaced, withDatabaseRequest } from '../../db';
 import { isDemoMode } from '../../demo/runtime';
-import { isLocalDevelopmentUrl, publicLookup } from '../../security/outbound-url';
+import { isLocalDevelopmentUrl, publicGatewayLookup } from '../../security/outbound-url';
 import {
   ChannelOrderError,
   expireChannelOrder,
@@ -56,6 +56,7 @@ import { deleteCredential, readCredential, secureStorageAvailable } from './cred
 import { buildPublicMenu, diffMenu, readProductImage } from './menu';
 import { quoteChannelOrder } from './quote';
 import { normalizeGatewayUrl, readGatewaySettings } from './settings';
+import { applySubscription } from '../subscription-access';
 import {
   assertHostedCheckoutAvailable,
   createOnlineCheckout,
@@ -263,7 +264,7 @@ export class GatewayConnector {
         handshakeTimeout: 10_000,
         maxPayload: GATEWAY_LIMITS.frameBytes,
         followRedirects: false,
-        ...(local ? {} : { lookup: publicLookup }),
+        ...(local ? {} : { lookup: publicGatewayLookup }),
       });
     } catch {
       this.fail('gateway_unreachable');
@@ -387,6 +388,8 @@ export class GatewayConnector {
       return;
     }
     const answer = reply.payload as HelloReply;
+    const storeId = readGatewaySettings().storeId;
+    if (storeId) applySubscription(storeId, answer.subscription);
     this.state = 'connected';
     this.attempts = 0;
     this.lastError = null;

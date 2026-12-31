@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { type Subscription } from '../../shared/subscription';
 import {
   GATEWAY_CREDENTIAL_PREFIX,
   type CheckState,
@@ -21,9 +22,21 @@ export type StoreRecord = {
   detail: string | null;
   created_at: string;
   verified_at?: string | null;
+  subscription?: Subscription | null;
 };
 
-type Data = { stores: StoreRecord[] };
+export type LedgerEntry = {
+  id: string;
+  store_id: string | null;
+  store_domain?: string | null;
+  renewed_through?: string;
+  kind: 'payment' | 'expense' | 'penalty' | 'refund';
+  amount_paise: number;
+  occurred_at: string;
+  note: string;
+};
+
+type Data = { stores: StoreRecord[]; ledger?: LedgerEntry[] };
 
 export type StorePersistence = {
   load(): Promise<Data>;
@@ -121,6 +134,37 @@ export class StoreRegistry {
     });
   }
 
+  setSubscription(id: string, subscription: Subscription): boolean | Promise<boolean> {
+    if (!this.byId(id)) return false;
+    return this.mutate((data) => {
+      const record = data.stores.find((store) => store.id === id);
+      if (!record) return false;
+      record.subscription = subscription;
+      return true;
+    });
+  }
+
+  ledger(): readonly LedgerEntry[] {
+    return this.data.ledger ?? [];
+  }
+
+  addLedgerEntry(entry: LedgerEntry): { entry: LedgerEntry; created: boolean; conflict: boolean } | Promise<{ entry: LedgerEntry; created: boolean; conflict: boolean }> {
+    return this.mutate((data) => {
+      data.ledger ??= [];
+      const existing = data.ledger.find((item) => item.id === entry.id);
+      if (existing) {
+        const conflict = existing.store_domain !== entry.store_domain || existing.kind !== entry.kind || existing.amount_paise !== entry.amount_paise || existing.note !== entry.note || existing.renewed_through !== entry.renewed_through;
+        return { entry: existing, created: false, conflict };
+      }
+      data.ledger.push(entry);
+      if (entry.renewed_through && entry.store_id) {
+        const record = data.stores.find((store) => store.id === entry.store_id);
+        if (record?.subscription) record.subscription = { ...record.subscription, paid_through: entry.renewed_through, updated_at: entry.occurred_at };
+      }
+      return { entry, created: true, conflict: false };
+    });
+  }
+
   isVerified(record: StoreRecord): boolean {
     return Boolean(record.verified_at) || record.dns === 'ok';
   }
@@ -187,6 +231,8 @@ export class StoreRegistry {
     };
     return this.mutate((data) => {
       if (!options.replace && data.stores.some((store) => store.domain === domain)) return null;
+      const previous = data.stores.find((store) => store.domain === domain);
+      if (previous?.subscription) record.subscription = previous.subscription;
       data.stores = data.stores.filter((store) => store.domain !== domain);
       data.stores.push(record);
       return { record, credential: `${GATEWAY_CREDENTIAL_PREFIX}${id}_${secret}` };

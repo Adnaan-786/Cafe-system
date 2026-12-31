@@ -13,6 +13,7 @@ async function main(): Promise<void> {
       registry,
       webhookPersistence: postgres?.webhooks,
       checkoutRefs: postgres?.checkoutRefs,
+      adminUsers: postgres?.adminUsers,
     });
     const port = await gateway.listen();
     console.log(JSON.stringify({ event: 'listening', host: config.host, port }));

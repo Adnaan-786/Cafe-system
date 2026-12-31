@@ -20,7 +20,7 @@ This package is MIT licensed, has its own dependencies, and is not part of the d
 - Queues and delivers optional [online payment](../docs/architecture/online-payments.md) provider webhooks (`POST /webhooks/<provider>/<store id>`) on disk so a briefly offline POS does not miss payment notifications.
 
 It stores no customer orders. By default, on disk under `GATEWAY_DATA_DIR`, it keeps `stores.json` (each store's
-domain, a hash of its credential, and the result of the last domain check) plus transient pending
+domain, a hash of its credential, domain checks, subscription and operator finance ledger) plus transient pending
 payment-provider webhook spool files under `webhooks/<store id>/` (containing the raw request body
 and non-stripped headers - excluding `authorization`, `cookie`, `host`, `connection`, and
 `content-length` - until delivered or refused by the POS, pruned after 6 hours (on startup,
@@ -35,6 +35,8 @@ and queued webhooks in PostgreSQL instead. Use PostgreSQL on hosts with an ephem
 
 You need Node 22.12 or later, a host name for the gateway (`gateway.example.com`) with DNS pointing at
 this machine, and a reverse proxy that terminates TLS.
+Keep `gateway/admin/` beside `gateway/dist/` in deployments; the operator console serves its
+HTML, CSS, and JavaScript from that directory.
 
 ```sh
 cd gateway
@@ -66,7 +68,7 @@ token to store owners as their setup code; anyone who holds it can enroll or tak
 | `GATEWAY_OPEN_ENROLLMENT` | `true` lets any store enroll with no setup code, on the free plan, three an hour per address. Default off. |
 | `GATEWAY_SINGLE_STORE` | `true` lets the operator enroll one store on the gateway's own host. Leave the POS domain blank and use the setup code. The host then serves its ordering page. Default off. |
 | `GATEWAY_FREE_DOMAIN` | Free names are `<name>-<four characters>.<this>`. You own the wildcard DNS for it. Unset means no free names. |
-| `GATEWAY_ADMIN_TOKEN` | At least 24 characters. Lets billing list stores and move one between plans. Unset disables it. |
+| `GATEWAY_ADMIN_TOKEN` | At least 24 characters. Optional emergency operator token for `/admin`. Database-backed email/password accounts can sign in without it. |
 | `GATEWAY_FREE_ORDERS_PER_HOUR` | Orders a free store may take an hour. Default 60. |
 | `GATEWAY_FREE_REQUESTS_PER_MINUTE` | Requests a free store's domain may serve a minute. Default 600. |
 | `GATEWAY_MAX_FREE_STORES` | Free stores allowed. Default 5000. |
@@ -74,6 +76,13 @@ token to store owners as their setup code; anyone who holds it can enroll or tak
 | `GATEWAY_SITE_DIR` | Where the ordering page's files are. Default: `site/` beside this package. |
 
 ## Running it for others
+
+With `GATEWAY_DATABASE_URL` set to the gateway's Neon PostgreSQL URL, create a super admin account
+from an interactive terminal with `npm run admin:create-user -- you@example.com` in `gateway/`.
+The command prompts for a password without echoing it. It stores a scrypt hash in
+`dawn_admin_users`; session tokens are hashed in `dawn_admin_sessions` and expire after eight hours.
+Do not put passwords in SQL, environment files, command arguments, or the repository. Restart the
+gateway after adding database login support, then sign in at `/admin`.
 
 [Hosting the ordering gateway](../docs/guides/hosting-the-gateway.md) covers the free and paid plans,
 free names, the admin API for billing and what to set up around the process.

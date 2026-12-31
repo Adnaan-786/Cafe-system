@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import AppSidebar from '@/components/layout/Sidebar';
 import AuthGuard from '@/components/layout/AuthGuard';
+import { SubscriptionGate } from '@/components/subscription/SubscriptionGate';
 import { SidebarProvider, SidebarInset, SidebarTrigger } from '@/components/ui/sidebar';
 import StatusBar from '@/components/layout/StatusBar';
 import GlobalNotifications from '@/components/layout/GlobalNotifications';
@@ -106,83 +107,85 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   return (
     <AuthGuard>
-      <SidebarProvider
-        defaultOpen
-        className="flex h-screen min-h-0 flex-col w-full"
-        style={{ minHeight: 0 }}
-      >
-        <TitleBar />
-        <div className="flex min-h-0 flex-1 w-full overflow-hidden">
-          <AppSidebar />
-          <SidebarInset className="velora-app-backdrop h-full min-h-0 overflow-hidden flex flex-col">
-            {/* Mobile-only app bar: below md the sidebar renders as a Sheet with
+      <SubscriptionGate>
+        <SidebarProvider
+          defaultOpen
+          className="flex h-screen min-h-0 flex-col w-full"
+          style={{ minHeight: 0 }}
+        >
+          <TitleBar />
+          <div className="flex min-h-0 flex-1 w-full overflow-hidden">
+            <AppSidebar />
+            <SidebarInset className="velora-app-backdrop h-full min-h-0 overflow-hidden flex flex-col">
+              {/* Mobile-only app bar: below md the sidebar renders as a Sheet with
                 no opener, so expose the trigger and mobile brand header here. */}
-            <div className="md:hidden flex items-center gap-2 px-2.5 pt-[calc(0.375rem+env(safe-area-inset-top))] pb-1.5 border-b border-sidebar-border bg-sidebar/95 backdrop-blur-md shrink-0">
-              <SidebarTrigger
-                className="size-9 rounded-xl text-sidebar-foreground hover:bg-sidebar-accent/60"
-                aria-label="Open navigation"
-              />
-              <Link href="/pos" className="flex items-center gap-2 min-w-0">
-                <img
-                  src="/logo.svg"
-                  alt={tCommon('logoAlt')}
-                  width={28}
-                  height={28}
-                  className="velora-brand-emblem size-7 shrink-0 rounded-lg"
+              <div className="md:hidden flex items-center gap-2 px-2.5 pt-[calc(0.375rem+env(safe-area-inset-top))] pb-1.5 border-b border-sidebar-border bg-sidebar/95 backdrop-blur-md shrink-0">
+                <SidebarTrigger
+                  className="size-9 rounded-xl text-sidebar-foreground hover:bg-sidebar-accent/60"
+                  aria-label="Open navigation"
                 />
-                <span className="font-royal text-sm font-bold tracking-wide truncate text-sidebar-foreground">
-                  {currentTenant?.business_name || tCommon('brandName')}
-                </span>
-              </Link>
-              <div className="ms-auto flex items-center gap-1 shrink-0">
-                {pathname !== '/kds' && tenantCan(currentTenant, 'ai.use') && (
-                  <button
-                    type="button"
-                    onClick={() => window.dispatchEvent(new Event('flo:open-ai-assistant'))}
-                    className="inline-flex size-8 items-center justify-center rounded-lg text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
-                    aria-label={tCommon('aiAssistant')}
-                  >
-                    <Bot className="size-4" />
-                  </button>
-                )}
-                <ReviewFloCafeButton />
-                <SupportFloCafeButton />
+                <Link href="/pos" className="flex items-center gap-2 min-w-0">
+                  <img
+                    src="/logo.svg"
+                    alt={tCommon('logoAlt')}
+                    width={28}
+                    height={28}
+                    className="velora-brand-emblem size-7 shrink-0 rounded-lg"
+                  />
+                  <span className="font-royal text-sm font-bold tracking-wide truncate text-sidebar-foreground">
+                    {currentTenant?.business_name || tCommon('brandName')}
+                  </span>
+                </Link>
+                <div className="ms-auto flex items-center gap-1 shrink-0">
+                  {pathname !== '/kds' && tenantCan(currentTenant, 'ai.use') && (
+                    <button
+                      type="button"
+                      onClick={() => window.dispatchEvent(new Event('flo:open-ai-assistant'))}
+                      className="inline-flex size-8 items-center justify-center rounded-lg text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
+                      aria-label={tCommon('aiAssistant')}
+                    >
+                      <Bot className="size-4" />
+                    </button>
+                  )}
+                  <ReviewFloCafeButton />
+                  <SupportFloCafeButton />
+                </div>
               </div>
-            </div>
-            {!isPos && <GlobalNotifications />}
-            <div
-              data-tour="page-content"
-              className={
-                isPos
-                  ? 'velora-page-enter flex-1 min-h-0 flex flex-col overflow-hidden p-2.5 sm:p-4'
-                  : isSettings
-                    ? 'velora-page-enter flex-1 min-h-0 p-3 sm:p-4 overflow-auto md:overflow-hidden min-w-0'
-                    : 'velora-page-enter flex-1 min-h-0 p-3 sm:p-4 overflow-auto min-w-0'
-              }
-            >
-              {children}
-            </div>
-            <GettingStartedHost />
-            <TrainingTourCard />
-            <WhatsNewCard />
-            <MobileBottomNav />
-            <StatusBar showUpdateBadge={false} />
-          </SidebarInset>
-        </div>
-        {pathname !== '/kds' && (
-          <SoundAlertCenter key={userId} transport={dashboardSound} surface="pos" inStatusBar />
-        )}
-        {pathname !== '/kds' && <AiAssistantPanel key={userId ?? 'anon'} />}
-        <UpdateAvailableDialog />
-        <SupportFloCafeHost />
-        <ReviewPromptHost />
-        {!isPos && <ProductAnalyticsDialog />}
-        <DiagnosticsPromptCard />
-        <ConnectPairingPrompt />
-        <CommandPalette />
-        <StoreDoctorDialog key={userId ?? 'anon'} />
-        <TourHost />
-      </SidebarProvider>
+              {!isPos && <GlobalNotifications />}
+              <div
+                data-tour="page-content"
+                className={
+                  isPos
+                    ? 'velora-page-enter flex-1 min-h-0 flex flex-col overflow-hidden p-2.5 sm:p-4'
+                    : isSettings
+                      ? 'velora-page-enter flex-1 min-h-0 p-3 sm:p-4 overflow-auto md:overflow-hidden min-w-0'
+                      : 'velora-page-enter flex-1 min-h-0 p-3 sm:p-4 overflow-auto min-w-0'
+                }
+              >
+                {children}
+              </div>
+              <GettingStartedHost />
+              <TrainingTourCard />
+              <WhatsNewCard />
+              <MobileBottomNav />
+              <StatusBar showUpdateBadge={false} />
+            </SidebarInset>
+          </div>
+          {pathname !== '/kds' && (
+            <SoundAlertCenter key={userId} transport={dashboardSound} surface="pos" inStatusBar />
+          )}
+          {pathname !== '/kds' && <AiAssistantPanel key={userId ?? 'anon'} />}
+          <UpdateAvailableDialog />
+          <SupportFloCafeHost />
+          <ReviewPromptHost />
+          {!isPos && <ProductAnalyticsDialog />}
+          <DiagnosticsPromptCard />
+          <ConnectPairingPrompt />
+          <CommandPalette />
+          <StoreDoctorDialog key={userId ?? 'anon'} />
+          <TourHost />
+        </SidebarProvider>
+      </SubscriptionGate>
     </AuthGuard>
   );
 }

@@ -1,6 +1,6 @@
-# Hosting the ordering gateway (FloConnect)
+# Hosting the ordering gateway
 
-How to run the gateway for others: the free hosted instance that FloCafe points at by default, a paid
+How to run the gateway for others: the hosted instance that Dawn Cafe System points at by default, a paid
 tier, and a copy that someone hosts for themselves. The wire contract is the
 [gateway protocol](../reference/gateway-protocol.md); what the POS does is in
 [Cloud integrations](../architecture/cloud-integrations.md#ordering-gateway). The package is
@@ -10,19 +10,17 @@ tier, and a copy that someone hosts for themselves. The wire contract is the
 
 | Host | Runs | Notes |
 | --- | --- | --- |
-| `blue.flopos.com` | The gateway: POS connections, enrollment, store pages and relay. | FloCafe's default address, `DEFAULT_GATEWAY_URL` in `shared/gateway-protocol.ts`. An owner can enter another public HTTPS address in Settings → Online ordering. |
-| `*.order.flopos.com` | Free store names, `<name>-<four characters>.order.flopos.com`. | A wildcard CNAME to `blue.flopos.com`. The gateway treats these names as already verified. |
-| `relay.flopos.com` | Telemetry, diagnostics, store registry and everything else FloAdmin does. | Not part of the gateway. The POS settings for it are unchanged. |
+| `cafe-system-upwc.onrender.com` | The gateway: POS connections, enrollment, store pages and relay. | Dawn Cafe System's default address, `DEFAULT_GATEWAY_URL` in `shared/gateway-protocol.ts`. An owner can enter another public HTTPS address in Settings → Online ordering. |
+| `gateway.example.com` | An example self-hosted gateway address. | Use a domain you control when hosting your own gateway. |
 
-The gateway stores no customer orders. On disk it keeps `stores.json` (domains, a hash of each
-credential, the plan) plus transient pending payment-provider webhook spool files (see the
-[gateway README](../../gateway/README.md#what-it-does)), and in memory only it holds menus, order
-tracking for 48 hours, and product photos. Back up `stores.json`; losing it disconnects every store
-until its owner enrolls again. Losing memory costs nothing lasting: the POS sends its menu and recent
-order statuses again when it reconnects.
+The POS keeps orders and its SQLite database on the store computer. The gateway keeps
+`stores.json` (domains, credential hashes and plans), pending payment webhooks and 48-hour checkout
+references on disk. Use a persistent data directory and back up its registry. Checkout references
+hold the order token and request fingerprint so a customer retry after a restart uses the same
+POS order. When the POS reconnects it sends its menu and recent order statuses again.
 
-With `GATEWAY_DATABASE_URL`, the registry and pending webhooks live in external PostgreSQL instead
-of local files. The POS keeps its own orders and SQLite database on the store computer.
+With `GATEWAY_DATABASE_URL`, the registry, pending webhooks and checkout references live in external
+PostgreSQL instead of local files.
 
 ## Plans
 
@@ -41,20 +39,35 @@ store is moved to paid with the admin API; a store saved before plans existed is
 
 ```sh
 # List stores (no secrets in the answer)
-curl -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" https://blue.flopos.com/v1/admin/stores
+curl -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" https://gateway.example.com/v1/admin/stores
 # Move a store to the paid plan
 curl -X PUT -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"domain":"mycafe.order.flopos.com","plan":"paid"}' https://blue.flopos.com/v1/admin/plan
+  -d '{"domain":"mycafe.order.example.com","plan":"paid"}' https://gateway.example.com/v1/admin/plan
 ```
 
-The gateway does not bill anyone. Billing calls the admin API after a payment and again when a
-subscription ends. `GATEWAY_ADMIN_TOKEN` and `GATEWAY_ENROLLMENT_TOKEN` are different secrets, at least
-24 characters each.
-
-## Settings for the hosted instance
+Create a database-backed admin account in an interactive terminal after setting
+`GATEWAY_DATABASE_URL` to the gateway's Neon connection URL:
 
 ```sh
-GATEWAY_HOST=blue.flopos.com
+cd gateway
+npm run admin:create-user -- you@example.com
+```
+
+The command prompts for a password without echoing it and stores a scrypt hash. Open
+`https://gateway.example.com/admin` and sign in with that email and password. The eight-hour
+session token stays only in the current tab's memory. `GATEWAY_ADMIN_TOKEN` remains an optional
+emergency credential. Set each café's monthly
+price, paid-through date, grace period, and included features. Record a received payment in the
+finance ledger and set its new paid-through date in the same form. Expenses, refunds, and assessed
+penalties are separate ledger entries. The gateway records these amounts but does not collect money
+automatically. If configured, `GATEWAY_ADMIN_TOKEN` and `GATEWAY_ENROLLMENT_TOKEN` are different secrets, at least
+24 characters each. Use durable `GATEWAY_DATABASE_URL` storage for the registry, ledger, and admin accounts on an
+ephemeral host.
+
+## Settings for a self-hosted example
+
+```sh
+GATEWAY_HOST=gateway.example.com
 GATEWAY_BIND=127.0.0.1
 GATEWAY_PORT=8787
 GATEWAY_DATA_DIR=/var/lib/flocafe-gateway
@@ -63,7 +76,7 @@ GATEWAY_ENROLLMENT_TOKEN=...   # the operator's setup code, for paid and custom-
 GATEWAY_TLS_ASK_KEY=...        # shared with the proxy
 GATEWAY_ADMIN_TOKEN=...        # for billing
 GATEWAY_OPEN_ENROLLMENT=true
-GATEWAY_FREE_DOMAIN=order.flopos.com
+GATEWAY_FREE_DOMAIN=order.example.com
 GATEWAY_MAX_FREE_STORES=5000
 ```
 
@@ -71,8 +84,8 @@ The full list is in the [gateway README](../../gateway/README.md#run-it).
 
 ## DNS and certificates
 
-1. `blue.flopos.com` points at the server.
-2. `*.order.flopos.com` is a CNAME to `blue.flopos.com`.
+1. `gateway.example.com` points at the server.
+2. `*.order.example.com` is a CNAME to `gateway.example.com`.
 3. The proxy asks the gateway before it issues a certificate for any name
    (`GET /v1/tls/allow`, authenticated with `GATEWAY_TLS_ASK_KEY`). The gateway agrees only for its own
    host and for names it has verified, so the proxy cannot be made to issue certificates for strangers.

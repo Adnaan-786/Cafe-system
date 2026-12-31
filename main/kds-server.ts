@@ -1,5 +1,6 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import { changeContextMiddleware } from './services/change-context';
+import { subscriptionAccessMiddleware } from './services/subscription-access';
 import expressRateLimit from 'express-rate-limit';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
@@ -165,11 +166,10 @@ export function startKdsServer(): Promise<void> {
       next();
     });
     app.use(databaseMaintenanceMiddleware);
+    app.use(subscriptionAccessMiddleware);
     app.use(changeContextMiddleware('kds'));
-
     // ── Global API rate limiting ──────────────────────────────────────────
     app.use('/api', rateLimit({ windowMs: 60 * 1000, max: 100 }));
-
     // ── KDS Auth Middleware ───────────────────────────────────────────────
     const requireAuth = (req: Request, res: Response, next: NextFunction) => {
       const authHeader = req.headers.authorization;
