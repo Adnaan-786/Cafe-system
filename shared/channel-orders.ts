@@ -43,6 +43,8 @@ export const CHANNEL_LIMITS = {
   gatewayOrderId: 100,
   /** Open orders one table may have in the inbox at once. */
   pendingPerTable: 3,
+  /** Guests at a QR table can place separate orders during the same rush. */
+  pendingPerQrTable: 12,
   /** Open orders the inbox holds in all. */
   pendingTotal: 100,
   expiryMinutes: { min: 1, max: 240, default: 15 },

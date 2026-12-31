@@ -166,7 +166,7 @@
     "test:online-payments-lifecycle": "node tests/run-electron-node-test.cjs tests/online-payments-lifecycle.test.ts",
     "test:online-payments-manual": "node tests/run-electron-node-test.cjs tests/online-payments-manual.test.ts",
     "test:state-machine-orders-payments-shifts": "node tests/run-electron-node-test.cjs tests/state-machine-orders-payments-shifts.test.ts && tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/cart-customer-state.test.ts",
-    "test:hosted-gateway": "node tests/run-electron-node-test.cjs tests/hosted-gateway.test.ts",
+    "test:hosted-gateway": "node tests/run-electron-node-test.cjs tests/hosted-gateway.test.ts && node tests/run-electron-node-test.cjs tests/subscription-access.test.ts",
     "test:credits-protocol": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/credits-protocol.test.ts",
     "test:connect-protocol": "tsx --tsconfig tests/tsconfig.json -r ./tests/register-tsx.cjs tests/connect-protocol.test.ts",
     "test:connect": "node tests/run-electron-node-test.cjs tests/connect.test.ts",

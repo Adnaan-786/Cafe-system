@@ -21,6 +21,14 @@ Nothing on these ports is meant for the internet. A store that takes orders from
 connects outward to an [ordering gateway](cloud-integrations.md#ordering-gateway), which relays
 allow-listed requests back over that connection. It is off until the owner enrolls.
 
+The gateway also hosts the operator's `/admin` console. Administrator email/password credentials
+and hashed sessions live in the gateway PostgreSQL database; an optional environment token provides
+emergency access. Its subscription policy reaches the POS in
+the authenticated connection handshake and is cached in the desktop user-data directory. While paid
+or within its grace period, the local POS continues offline. When overdue or suspended, the local
+API listeners reject business requests while authentication and database recovery remain available.
+The gateway blocks new hosted ordering but continues payment webhook delivery and order tracking.
+
 The KDS WebSocket is served at path `/kds` on **both** `:3001` and `:3002`. Both servers call the
 same handler, `setupKdsWebSocket` in [`main/services/kds.ts`](../../main/services/kds.ts), so a
 KDS client behaves identically whichever port it connects to.

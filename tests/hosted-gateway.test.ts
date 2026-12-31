@@ -7,6 +7,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { randomUUID } = require('crypto');
+const { once } = require('events');
+const { WebSocket } = require('ws');
 const http = require('http');
 process.env.NODE_ENV = 'test';
 
@@ -23,6 +26,7 @@ const {
 const { createPublicLookupGuard } = require('../shared/public-address');
 const { PENDING_CLAIM_TTL_MS, StoreRegistry } = require('../gateway/src/store');
 const { WebhookRelay } = require('../gateway/src/webhooks');
+const { hashAdminPassword, verifyAdminPassword } = require('../gateway/src/admin-auth');
 
 const CODE = 'operator-setup-code-for-hosting-01';
 const ADMIN = 'admin-token-for-billing-and-ops-0001';
@@ -83,11 +87,11 @@ const resolver = {
   },
 };
 
-async function start(env: Record<string, string>) {
+async function start(env: Record<string, string>, deps: Record<string, unknown> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flo-hosted-'));
   const gateway = new Gateway(
     loadConfig({ GATEWAY_HOST: '127.0.0.1', GATEWAY_PORT: '0', GATEWAY_DATA_DIR: dir, ...env }),
-    { resolver, tlsProbe: async () => true, verifyIntervalMs: 0 },
+    { resolver, tlsProbe: async () => true, verifyIntervalMs: 0, ...deps },
   );
   const port: number = await gateway.listen();
   return { gateway, port, dir };
@@ -311,6 +315,53 @@ async function main() {
     if ((await asFree('/api/v1/status')).status === 429) remaining += 1;
   }
   assertEqualOrThrow(remaining, 0, 'and is no longer held to the free limit');
+  assertEqualOrThrow((await gw('GET', '/admin')).status, 200, 'the operator console is served');
+  assertEqualOrThrow((await gw('GET', '/admin/admin.js')).status, 200, 'its script is served');
+  assertEqualOrThrow((await gw('GET', '/v1/admin/finance')).status, 401, 'finance requires the admin token');
+  const subscription = {
+    domain: free.domain,
+    monthly_price_paise: 90000,
+    paid_through: '2099-12-31',
+    grace_days: 7,
+    suspended: false,
+    features: { online_ordering: false, integrations: false, inventory: true, reports: true, whatsapp: false },
+  };
+  assertEqualOrThrow((await gw('PUT', '/v1/admin/subscription', { ...admin, body: { ...subscription, grace_days: 31 } })).status, 400, 'invalid grace is refused');
+  assertEqualOrThrow((await gw('PUT', '/v1/admin/subscription', { ...admin, body: subscription })).status, 200, 'subscription is saved');
+  const posSocket = new WebSocket(`ws://127.0.0.1:${port}/v1/pos/connect`, { headers: { Authorization: `Bearer ${free.credential}` } });
+  await once(posSocket, 'open');
+  posSocket.send(JSON.stringify({ v: 1, id: 'subscription-hello', type: 'hello', payload: { protocol: 1, app_version: 'test', capabilities: ['orders'], menu_version: null } }));
+  const [helloFrame] = await once(posSocket, 'message');
+  assertEqualOrThrow(JSON.parse(helloFrame.toString()).payload.subscription.features.online_ordering, false, 'the POS receives the café policy over its authenticated connection');
+  posSocket.close();
+  assertEqualOrThrow((await asFree('/api/v1/status')).status, 403, 'customer ordering can be disabled per café');
+  assertEqualOrThrow((await request(port, 'GET', '/api/integrations/v1/orders', { host: free.domain })).status, 403, 'integration relay is disabled per café');
+  subscription.features.online_ordering = true;
+  assertEqualOrThrow((await gw('PUT', '/v1/admin/subscription', { ...admin, body: subscription })).status, 200, 'customer ordering can be restored');
+  assertEqualOrThrow((await asFree('/api/v1/status')).status, 200, 'customer status is restored');
+  subscription.paid_through = '2000-01-01';
+  assertEqualOrThrow((await gw('PUT', '/v1/admin/subscription', { ...admin, body: subscription })).body.subscription_state, 'overdue', 'expired grace is overdue');
+  assertEqualOrThrow((await asFree('/api/v1/status')).status, 402, 'overdue café online ordering is locked');
+  assertEqualOrThrow((await asFree('/api/v1/orders/AAAAAAAAAAAAAAAAAAAAAA')).status, 404, 'previous order tracking is not subscription-blocked');
+  assertEqualOrThrow((await request(port, 'POST', `/webhooks/unknown/${free.store_id}`, { host: free.domain })).status, 404, 'payment webhook route remains reachable for settlement');
+  subscription.paid_through = '2099-12-31';
+  assertEqualOrThrow((await gw('PUT', '/v1/admin/subscription', { ...admin, body: subscription })).status, 200, 'renewal unlocks the café');
+  const record = (kind: string, amount_paise: number) => gw('POST', '/v1/admin/finance', { ...admin, body: { idempotency_key: randomUUID(), domain: free.domain, kind, amount_paise, note: `Test ${kind}` } });
+  for (const [kind, amount] of [['payment', 90000], ['expense', 15000], ['penalty', 5000], ['refund', 2000]] as const) {
+    assertEqualOrThrow((await record(kind, amount)).status, 201, `${kind} is recorded`);
+  }
+  result = await gw('GET', '/v1/admin/finance', admin);
+  assertEqualOrThrow(result.body.profit_paise, 73000, 'cash margin excludes assessed penalties');
+  assertEqualOrThrow(result.body.penalties_assessed_paise, 5000, 'assessed penalties are tracked separately');
+  subscription.paid_through = '2000-01-01';
+  await gw('PUT', '/v1/admin/subscription', { ...admin, body: subscription });
+  const renewal = { idempotency_key: randomUUID(), domain: free.domain, kind: 'payment', amount_paise: 90000, note: 'Monthly renewal', paid_through: '2099-12-31' };
+  result = await gw('POST', '/v1/admin/finance', { ...admin, body: renewal });
+  assertEqualOrThrow(result.status, 201, 'payment and renewal are recorded together');
+  assertEqualOrThrow((await asFree('/api/v1/status')).status, 200, 'recorded renewal unlocks ordering');
+  assertEqualOrThrow((await gw('POST', '/v1/admin/finance', { ...admin, body: renewal })).status, 200, 'retry does not duplicate payment');
+  assertEqualOrThrow((await gw('POST', '/v1/admin/finance', { ...admin, body: { ...renewal, amount_paise: 1 } })).status, 409, 'idempotency key cannot change an amount');
+  assertEqualOrThrow((await gw('GET', '/v1/admin/finance', admin)).body.payments_paise, 180000, 'retry keeps revenue counted once');
   assertEqualOrThrow(
     (await gw('PUT', '/v1/admin/plan', { ...admin, body: { domain: free.domain, plan: 'gold' } }))
       .status,
@@ -367,7 +418,34 @@ async function main() {
     headers: { Authorization: `Bearer ${ADMIN}` },
   });
   assertEqualOrThrow(result.body.stores[0].plan, 'paid', 'an older record is a paid store');
+  assertEqualOrThrow(result.body.stores.find((s: any) => s.domain === free.domain).subscription_state, 'active', 'subscription survives gateway restart');
+  const financeAfterRestart = await request(port2, 'GET', '/v1/admin/finance', { headers: { Authorization: `Bearer ${ADMIN}` } });
+  assertEqualOrThrow(financeAfterRestart.body.payments_paise, 180000, 'finance ledger survives gateway restart');
   await restarted.close();
+
+  const passwordHash = await hashAdminPassword('a-long-operator-password');
+  assertOrThrow(await verifyAdminPassword('a-long-operator-password', passwordHash), 'admin password hash verifies');
+  assertEqualOrThrow(await verifyAdminPassword('wrong-operator-password', passwordHash), false, 'wrong admin password fails');
+  let activeSession = '';
+  const accountGateway = await start({}, { adminUsers: {
+    login: async (email: string, password: string) => {
+      if (email !== 'owner@example.test' || password !== 'a-long-operator-password') return null;
+      activeSession = randomUUID().replace(/-/g, '').padEnd(43, 'a');
+      return { token: activeSession, expires_at: new Date(Date.now() + 60_000).toISOString() };
+    },
+    authenticate: async (token: string) => token === activeSession && Boolean(activeSession),
+    logout: async () => { activeSession = ''; },
+  } });
+  const accountRequest = (method: string, url: string, options: any = {}) => request(accountGateway.port, method, url, options);
+  assertEqualOrThrow((await accountRequest('GET', '/admin')).status, 200, 'email-backed console is served without an operator token');
+  assertEqualOrThrow((await accountRequest('POST', '/v1/admin/login', { body: { email: 'owner@example.test', password: 'wrong-operator-password' } })).status, 401, 'bad admin password is refused');
+  const signedIn = await accountRequest('POST', '/v1/admin/login', { body: { email: 'Owner@Example.Test', password: 'a-long-operator-password' } });
+  assertEqualOrThrow(signedIn.status, 200, 'admin signs in with email and password');
+  const sessionHeaders = { Authorization: `Bearer ${signedIn.body.token}` };
+  assertEqualOrThrow((await accountRequest('GET', '/v1/admin/stores', { headers: sessionHeaders })).status, 200, 'admin session accesses the console API');
+  assertEqualOrThrow((await accountRequest('POST', '/v1/admin/logout', { headers: sessionHeaders })).status, 200, 'admin can log out');
+  assertEqualOrThrow((await accountRequest('GET', '/v1/admin/stores', { headers: sessionHeaders })).status, 401, 'logged-out session is refused');
+  await accountGateway.gateway.close();
 
   // Open enrollment squatting protections: pending claims do not fill free capacity,
   // cannot be evicted by unauthenticated callers while unexpired, and expire after PENDING_CLAIM_TTL_MS.

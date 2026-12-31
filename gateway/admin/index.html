@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dawn · Super admin</title>
+    <link rel="stylesheet" href="/admin/admin.css" />
+    <script src="/admin/admin.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead"><div class="brand"><span class="mark">D</span><div><strong>DAWN</strong><small>SUPER ADMIN</small></div></div><span class="edition">Operator console</span></header>
+    <main>
+      <section class="intro"><div><span class="eyebrow">PORTFOLIO CONTROL</span><h1>Every café, one clear view.</h1><p>Set subscription terms, control hosted features, and record cash movement. Local POS access follows the subscription after its grace period.</p></div><span class="private">PRIVATE · OPERATOR ONLY</span></section>
+      <section class="login card" id="login"><h2>Sign in to Dawn</h2><p>Use your operator email and password. The session stays in this tab’s memory.</p><div class="login-fields"><label>Email<input id="email" type="email" autocomplete="username" placeholder="you@yourbusiness.com" /></label><label>Password<input id="password" type="password" autocomplete="current-password" /></label><button id="connect">Open console</button></div><details><summary>Use an emergency admin token</summary><label>Admin token<input id="token" type="password" autocomplete="off" /></label></details></section>
+      <div id="console" hidden>
+        <div class="toolbar"><span id="updated">—</span><div><button class="secondary" id="refresh">Refresh</button><button class="secondary" id="disconnect">Lock console</button></div></div>
+        <section class="metrics" aria-label="Financial overview"><article class="card"><span>PAYMENTS RECEIVED</span><strong id="payments">—</strong></article><article class="card"><span>MAINTENANCE + COSTS</span><strong id="costs">—</strong></article><article class="card"><span>NET CASH MARGIN</span><strong id="profit">—</strong></article><article class="card"><span>PENALTIES ASSESSED</span><strong id="penalties">—</strong></article></section>
+        <section class="workspace"><div class="card stores"><div class="section-head"><div><span class="eyebrow">TENANTS</span><h2>Café subscriptions</h2></div><span id="count" class="count">0 cafés</span></div><div id="stores" class="store-list"></div></div>
+          <div class="stack"><section class="card" id="details"><span class="eyebrow">SUBSCRIPTION</span><h2 id="selected-name">Select a café</h2><p id="selected-status">Choose a café to edit its terms.</p><form id="plan-form" hidden><label>Gateway traffic plan<select id="plan"><option value="free">Free / limited</option><option value="paid">Paid / standard</option></select></label><button type="submit" class="secondary">Save traffic plan</button></form><form id="subscription-form" hidden><label>Monthly price (₹)<input id="price" type="number" min="0" max="100000" step="0.01" required /></label><div class="pair"><label>Paid through (UTC)<input id="paid-through" type="date" required /></label><label>Grace days<input id="grace" type="number" min="0" max="30" required /></label></div><fieldset><legend>Included features</legend><label class="check"><input id="online" type="checkbox" /> Customer ordering</label><label class="check"><input id="integrations" type="checkbox" /> Integration API</label><label class="check"><input id="inventory" type="checkbox" /> Inventory workspace</label><label class="check"><input id="reports" type="checkbox" /> Sales reports</label><label class="check"><input id="whatsapp" type="checkbox" /> WhatsApp add-on</label></fieldset><label class="check suspend"><input id="suspended" type="checkbox" /> Suspend café now</label><button type="submit">Save subscription</button></form></section>
+            <section class="card"><span class="eyebrow">FINANCE LEDGER</span><h2>Record a transaction</h2><p>Payments and refunds affect cash margin. Penalties are tracked separately until collected.</p><form id="ledger-form"><label>Café<select id="ledger-cafe"><option value="">Shared cost / no café</option></select></label><div class="pair"><label>Type<select id="kind"><option value="payment">Payment received</option><option value="expense">Maintenance cost</option><option value="penalty">Penalty assessed</option><option value="refund">Refund paid</option></select></label><label>Amount (₹)<input id="amount" type="number" min="0.01" max="1000000" step="0.01" required /></label></div><label>Note<input id="note" maxlength="300" minlength="2" required placeholder="Invoice, hosting, support, or reason" /></label><label>Extend subscription paid through (optional)<input id="renew-through" type="date" /></label><button type="submit">Add ledger entry</button></form></section></div></section>
+        <section class="card ledger"><div class="section-head"><div><span class="eyebrow">AUDITABLE CASH FLOW</span><h2>Recent entries</h2></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Café</th><th>Type</th><th>Note</th><th>Amount</th></tr></thead><tbody id="entries"></tbody></table></div></section>
+      </div>
+      <p class="message" id="message" role="status"></p>
+    </main>
+  </body>
+</html>

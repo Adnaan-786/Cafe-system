@@ -18,6 +18,7 @@ import {
   type GatewayDomainStatus,
   type GatewayPlan,
 } from '../../shared/gateway-protocol';
+import { CHECKOUT_REF_TTL_MS, fileCheckoutRefs, type CheckoutRefs } from './checkout-refs';
 import type { GatewayConfig } from './config';
 import {
   checkDomain,
@@ -31,6 +32,9 @@ import { Hub, RequestFailed } from './hub';
 import { RateLimiter, clientAddress } from './limits';
 import { PublicSite } from './public';
 import { StoreRegistry, dnsInstructions, type StoreRecord } from './store';
+import { SUBSCRIPTION_FEATURES, subscriptionLocked, subscriptionState, validPaidThrough, type Subscription } from '../../shared/subscription';
+import { serveAdminPage } from './admin-page';
+import type { AdminUserStore } from './admin-auth';
 import {
   WEBHOOK_MAX_BODY_BYTES,
   WebhookRelay,
@@ -57,6 +61,8 @@ export type GatewayDeps = {
   clock?: () => number;
   /** Orders one address may send in a minute. */
   ordersPerMinute?: number;
+  checkoutRefs?: CheckoutRefs;
+  adminUsers?: AdminUserStore;
 };
 
 function sameSecret(presented: string, expected: string): boolean {
@@ -91,19 +97,24 @@ export class Gateway {
   private readonly enrollHits = new RateLimiter(3, 3_600_000);
   private readonly freeRequests: RateLimiter;
   private readonly publicHits = new RateLimiter(120, 60_000);
+  private readonly storePublicHits = new RateLimiter(600, 60_000);
   private readonly apiHits = new RateLimiter(300, 60_000);
   private readonly apiFailures = new RateLimiter(10, 60_000);
   private readonly lastVerify = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
+  private readonly checkoutRefs: CheckoutRefs;
+  private lastCheckoutPrune = 0;
   readonly webhooks: WebhookRelay;
+  private readonly adminUsers?: AdminUserStore;
 
   constructor(
     private readonly config: GatewayConfig,
     deps: GatewayDeps = {},
   ) {
     this.clock = deps.clock ?? Date.now;
+    this.adminUsers = deps.adminUsers;
     this.registry = deps.registry ?? new StoreRegistry(config.dataDir, this.clock);
-    this.hub = new Hub(this.clock);
+    this.hub = new Hub(this.clock, (storeId) => this.registry.byId(storeId)?.subscription ?? null);
     this.webhooks = new WebhookRelay(
       path.join(config.dataDir, 'webhooks'),
       (storeId) => this.hub.connected(storeId),
@@ -116,10 +127,12 @@ export class Gateway {
       deps.webhookPersistence,
     );
     this.freeRequests = new RateLimiter(config.freeRequestsPerMinute, 60_000);
+    this.checkoutRefs = deps.checkoutRefs ?? fileCheckoutRefs(path.join(config.dataDir, 'checkout-refs'));
     this.site = new PublicSite(this.hub, config.siteDir, this.clock, {
       ordersPerMinute: deps.ordersPerMinute,
       freeOrdersPerHour: config.freeOrdersPerHour,
       isFree: (store) => this.registry.planOf(store) === 'free',
+      checkoutRefs: this.checkoutRefs,
     });
     this.resolver = deps.resolver ?? systemResolver;
     this.tlsProbe = deps.tlsProbe ?? probeTls;
@@ -177,6 +190,11 @@ export class Gateway {
         void this.webhooks.flush(store.id);
       }
     }
+    const now = this.clock();
+    if (now - this.lastCheckoutPrune >= 3_600_000) {
+      this.lastCheckoutPrune = now;
+      await this.checkoutRefs.prune(now - CHECKOUT_REF_TTL_MS);
+    }
   }
 
   private onError(response: ServerResponse, error: unknown): void {
@@ -228,7 +246,9 @@ export class Gateway {
         !store ||
         store.dns !== 'ok' ||
         url.pathname === '/healthz' ||
-        url.pathname.startsWith('/v1/')
+        url.pathname.startsWith('/v1/') ||
+        url.pathname === '/admin' ||
+        url.pathname.startsWith('/admin/')
       ) {
         return this.management(request, response, url);
       }
@@ -262,6 +282,10 @@ export class Gateway {
     const ip = this.address(request);
 
     if (method === 'GET' && url.pathname === '/healthz') return send(response, 200, { ok: true });
+    if (method === 'GET' && url.pathname.startsWith('/admin')) {
+      if (!this.config.adminToken && !this.adminUsers) return fail(response, 404, 'not_found');
+      if (serveAdminPage(response, url.pathname)) return;
+    }
     if (method === 'GET' && url.pathname === '/') {
       return send(response, 200, {
         ok: true,
@@ -337,18 +361,41 @@ export class Gateway {
     ip: string,
   ): Promise<void> {
     if (this.failedAuth.blocked(ip)) return fail(response, 429, 'rate_limited');
+    const method = request.method ?? 'GET';
+    if (method === 'POST' && url.pathname === '/v1/admin/login') {
+      if (!this.adminUsers) return fail(response, 503, 'admin_login_unavailable');
+      const body = await this.parseJsonObject(request);
+      if (!body) return fail(response, 400, 'invalid_json');
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const password = body.password;
+      if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' || password.length > 256) return fail(response, 400, 'invalid_credentials');
+      const session = await this.adminUsers.login(email, password);
+      if (!session) {
+        this.failedAuth.hit(ip);
+        return fail(response, 401, 'invalid_credentials');
+      }
+      return send(response, 200, session);
+    }
     const presented = bearer(request);
-    if (!this.config.adminToken || !presented || !sameSecret(presented, this.config.adminToken)) {
+    const operator = Boolean(this.config.adminToken && presented && sameSecret(presented, this.config.adminToken));
+    const user = Boolean(!operator && presented && this.adminUsers && await this.adminUsers.authenticate(presented));
+    if (!operator && !user) {
       this.failedAuth.hit(ip);
       return fail(response, 401, 'invalid_admin_token');
     }
-    const method = request.method ?? 'GET';
+    if (method === 'POST' && url.pathname === '/v1/admin/logout') {
+      if (user) await this.adminUsers!.logout(presented);
+      return send(response, 200, { logged_out: true });
+    }
     if (method === 'GET' && url.pathname === '/v1/admin/stores') {
       await this.prunePending();
       return send(response, 200, {
         stores: this.registry.all().map((store) => ({
           domain: store.domain,
+          id: store.id,
           plan: this.registry.planOf(store),
+          subscription: store.subscription ?? null,
+          subscription_state: subscriptionState(store.subscription, this.clock()),
           dns: store.dns,
           tls: store.tls,
           connected: this.hub.connected(store.id),
@@ -366,6 +413,67 @@ export class Gateway {
         return fail(response, 400, 'invalid_plan');
       await this.registry.setPlan(store.id, body.plan as GatewayPlan);
       return send(response, 200, { domain: store.domain, plan: body.plan });
+    }
+    if (method === 'PUT' && url.pathname === '/v1/admin/subscription') {
+      const body = await this.parseJsonObject(request);
+      if (!body) return fail(response, 400, 'invalid_json');
+      const domain = normalizeStoreDomain(body.domain);
+      const store = domain ? this.registry.byDomain(domain) : undefined;
+      if (!store) return fail(response, 404, 'not_found');
+      const price = body.monthly_price_paise;
+      const date = body.paid_through;
+      const grace = body.grace_days;
+      const features = body.features;
+      if (
+        !Number.isSafeInteger(price) || (price as number) < 0 || (price as number) > 10_000_000 ||
+        !validPaidThrough(date) ||
+        !Number.isInteger(grace) || (grace as number) < 0 || (grace as number) > 30 ||
+        typeof body.suspended !== 'boolean' || !features || typeof features !== 'object' || Array.isArray(features) ||
+        !SUBSCRIPTION_FEATURES.every((key) => typeof (features as Record<string, unknown>)[key] === 'boolean')
+      ) return fail(response, 400, 'invalid_subscription');
+      const subscription: Subscription = {
+        monthly_price_paise: price as number,
+        paid_through: date,
+        grace_days: grace as number,
+        suspended: body.suspended,
+        features: Object.fromEntries(SUBSCRIPTION_FEATURES.map((key) => [key, (features as Record<string, boolean>)[key]])) as Subscription['features'],
+        updated_at: new Date(this.clock()).toISOString(),
+      };
+      if (!(await this.registry.setSubscription(store.id, subscription))) return fail(response, 404, 'not_found');
+      this.hub.refreshSubscription(store.id);
+      return send(response, 200, { domain, subscription, subscription_state: subscriptionState(subscription, this.clock()) });
+    }
+    if (method === 'GET' && url.pathname === '/v1/admin/finance') {
+      const entries = this.registry.ledger();
+      const sum = (kind: string) => entries.filter((entry) => entry.kind === kind).reduce((total, entry) => total + entry.amount_paise, 0);
+      const payments = sum('payment');
+      const refunds = sum('refund');
+      const costs = sum('expense');
+      return send(response, 200, { payments_paise: payments, refunds_paise: refunds, costs_paise: costs, profit_paise: payments - refunds - costs, penalties_assessed_paise: sum('penalty'), entries });
+    }
+    if (method === 'POST' && url.pathname === '/v1/admin/finance') {
+      const body = await this.parseJsonObject(request);
+      if (!body) return fail(response, 400, 'invalid_json');
+      const kind = body.kind;
+      const amount = body.amount_paise;
+      const note = body.note;
+      const paidThrough = body.paid_through;
+      const idempotencyKey = body.idempotency_key;
+      const domain = body.domain === null || body.domain === '' || body.domain === undefined ? null : normalizeStoreDomain(body.domain);
+      const store = domain ? this.registry.byDomain(domain) : null;
+      if (!['payment', 'expense', 'penalty', 'refund'].includes(kind as string) ||
+        !Number.isSafeInteger(amount) || (amount as number) <= 0 || (amount as number) > 100_000_000 ||
+        typeof note !== 'string' || note.trim().length < 2 || note.length > 300 ||
+        typeof idempotencyKey !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(idempotencyKey) ||
+        (body.domain !== null && body.domain !== '' && body.domain !== undefined && !store) ||
+        (paidThrough !== undefined && (kind !== 'payment' || !store?.subscription || !validPaidThrough(paidThrough)))) {
+        return fail(response, 400, 'invalid_finance_entry');
+      }
+      const entry = { id: idempotencyKey, store_id: store?.id ?? null, store_domain: store?.domain ?? null, renewed_through: paidThrough as string | undefined, kind: kind as 'payment' | 'expense' | 'penalty' | 'refund', amount_paise: amount as number, occurred_at: new Date(this.clock()).toISOString(), note: note.trim() };
+      const saved = await this.registry.addLedgerEntry(entry);
+      if (saved.conflict) return fail(response, 409, 'idempotency_conflict');
+      if (saved.created && paidThrough && store) this.hub.refreshSubscription(store.id);
+      return send(response, saved.created ? 201 : 200, saved.entry);
     }
     return fail(response, 404, 'not_found');
   }
@@ -527,6 +635,14 @@ export class Gateway {
     const ip = this.address(request);
     const method = request.method ?? 'GET';
 
+    const settlingPayment = method === 'POST' && /^\/webhooks\/[a-z0-9-]{1,60}\/[a-f0-9]{16}$/.test(url.pathname);
+    const trackingOrder = method === 'GET' && (url.pathname.startsWith('/api/v1/orders/') || url.pathname.startsWith('/o/'));
+    if (subscriptionLocked(store.subscription, this.clock()) && !settlingPayment && !trackingOrder) return fail(response, 402, 'subscription_locked');
+    if (store.subscription && !store.subscription.features.online_ordering && !url.pathname.startsWith(INTEGRATION_API_PREFIX) && !url.pathname.startsWith('/webhooks/') && !trackingOrder) {
+      return fail(response, 403, 'feature_disabled');
+    }
+    if (store.subscription && url.pathname.startsWith(INTEGRATION_API_PREFIX) && !store.subscription.features.integrations) return fail(response, 403, 'feature_disabled');
+
     if (this.registry.planOf(store) === 'free' && !this.freeRequests.hit(store.id)) {
       return fail(response, 429, 'plan_limit');
     }
@@ -611,7 +727,9 @@ export class Gateway {
       return this.relayApi(request, response, url, store, ip);
     }
     const heavy = url.pathname.startsWith('/assets/') || url.pathname.startsWith('/api/v1/images/');
-    if (!heavy && !this.publicHits.hit(ip)) return fail(response, 429, 'rate_limited');
+    if (!heavy && !this.storePublicHits.hit(`${store.id}:${ip}`)) {
+      return fail(response, 429, 'rate_limited');
+    }
     if (await this.site.serve(request, response, url, store, ip)) return;
     if (method !== 'GET') return fail(response, 405, 'method_not_allowed');
 

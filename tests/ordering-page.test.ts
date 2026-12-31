@@ -646,11 +646,8 @@ async function main() {
     'and makes no second one',
   );
   result = await post('/api/v1/orders', order({ client_ref: 'another_reference_0001' }));
-  assertEqualOrThrow(result.status, 429, 'a new order from the table must wait');
-  assertEqualOrThrow(result.body.error.code, 'slow_down', 'with a reason');
-  clock.time += 20_000;
-  result = await post('/api/v1/orders', order({ client_ref: 'another_reference_0001' }));
-  assertEqualOrThrow(result.status, 201, 'and may follow after the cooldown');
+  assertEqualOrThrow(result.status, 201, 'another guest can order immediately from the same table');
+  assertOrThrow(result.body.order_token !== placed, 'the second checkout has its own order');
 
   // Tracking.
   result = await asStore('GET', `/api/v1/orders/${placed}`);

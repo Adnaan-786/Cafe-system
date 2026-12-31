@@ -11,7 +11,8 @@
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "start": "node dist/gateway/src/main.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "admin:create-user": "npm run build && node scripts/create-admin.cjs"
   },
   "dependencies": {
     "pg": "^8.23.1",

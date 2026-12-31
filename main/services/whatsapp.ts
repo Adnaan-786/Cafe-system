@@ -6,6 +6,7 @@ import { parsePhoneNumber } from 'libphonenumber-js';
 import { getDatabase, getSettingValue, now, parseDbTimestamp } from '../db';
 import { SHUTDOWN_TIMEOUT_MS } from '../shutdown';
 import { getOfflineModeAbortSignal, isOfflineMode } from './offline-mode';
+import { subscriptionFeatureEnabled } from './subscription-access';
 import {
   formatMoney,
   formatNumber,
@@ -2080,7 +2081,6 @@ export interface SendResult {
 
 const sendLocks = new Map<string, Promise<void>>();
 const inFlightRetries = new Map<number, Promise<SendResult>>();
-
 // Serializes outgoing sends per recipient to prevent race conditions during rate-limit checks.
 export function sendMessage(req: QueuedSend): Promise<SendResult> {
   return trackWhatsAppWork(sendMessageWithLock(req));
@@ -2183,11 +2183,11 @@ export function retryMessage(
   inFlightRetries.set(messageId, retryPromise);
   return retryPromise;
 }
-
 async function sendMessageWithLock(req: QueuedSend): Promise<SendResult> {
   const startedAt = Date.now();
   const existingMessageId = req.retryMessageId ?? req.preclaimedMessageId ?? null;
   const idPart = existingMessageId != null ? { messageId: existingMessageId } : {};
+  if (!subscriptionFeatureEnabled('whatsapp')) return { ok: false, ...idPart, error: 'WhatsApp is not included in this subscription.', reason: 'feature_off' };
   logWhatsApp('info', 'send_requested', { phone: maskPhone(req.phoneE164) });
   if (isOfflineMode()) {
     return {

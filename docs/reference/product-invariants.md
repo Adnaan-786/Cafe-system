@@ -23,6 +23,29 @@ accident.
 
 ---
 
+## Subscription lock and offline access
+
+**Rule:** A gateway-enrolled café with a configured subscription can use local POS operations while
+paid or within its grace period without internet access. After that period, or when the operator
+suspends the café, local business APIs return `402`. Authentication, health, database export,
+backup, and restore remain available. Installations without a configured subscription are open.
+
+**Reason:** The operator can manage negotiated café packages and overdue accounts without making
+an active café depend on a live connection for each order. The gateway sends the current policy
+over the authenticated POS connection; the desktop installation caches it outside the database
+so restoring a backup does not clear the policy.
+
+**Enforced by:** `shared/subscription.ts`, `gateway/src/store.ts`,
+`main/services/subscription-access.ts`, and the three local API listeners.
+
+**How to verify:** `npm run test:hosted-gateway` covers subscription changes, hosted feature gates,
+local API lock decisions, renewal, and backup access.
+
+**Change policy:** Changing the grace rule, unlock path, or recovery exemptions requires an explicit
+product decision and focused tests.
+
+---
+
 ## Orders are never ownership-gated
 
 **Rule:** Any staff role with order access (owner, manager, cashier, server; see

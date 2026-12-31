@@ -212,6 +212,21 @@ export default function AppSidebar() {
   const settingsAttentionDescId = useId();
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [accentOpen, setAccentOpen] = useState(false);
+  const [subscriptionFeatures, setSubscriptionFeatures] = useState<{ inventory: boolean; reports: boolean; whatsapp: boolean } | null>(null);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/subscription/status', { cache: 'no-store' });
+        if (response.ok && active) setSubscriptionFeatures((await response.json()).features ?? null);
+      } catch {
+        // Keep the previous entitlement while the local API reconnects.
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
   const closeMobile = () => {
     if (isMobile) setOpenMobile(false);
   };
@@ -244,6 +259,9 @@ export default function AppSidebar() {
   const businessType = currentTenant?.business_type || 'restaurant';
   const driveThrough = useDriveThroughConfig();
   const navItems = ALL_NAV_ITEMS.filter((item) => {
+    if (item.href === '/inventory' && subscriptionFeatures?.inventory === false) return false;
+    if (item.href === '/dashboard' && subscriptionFeatures?.reports === false) return false;
+    if (item.href === '/whatsapp' && subscriptionFeatures?.whatsapp === false) return false;
     if (item.href === '/tables' && !tablesRequired) return false;
     if (item.href === '/drive-through' && !driveThrough.enabled) return false;
     // Hide KDS settings navigation when KDS is disabled.
@@ -556,7 +574,7 @@ export default function AppSidebar() {
             </div>
             <div>
               <DialogTitle className="font-royal text-xl tracking-wide">
-                Velora Theme Studio
+                Dawn Cafe System Theme Studio
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground">
                 Customize display mode, signature palette, and atmosphere effects.

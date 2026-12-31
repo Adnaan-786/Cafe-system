@@ -51,6 +51,7 @@ import { observeApprovalRefusal } from './services/approval-audit';
 import { isDemoMode } from './demo/runtime';
 import { isStoreBuild } from './build-flavor';
 import { isOfflineMode } from './services/offline-mode';
+import { subscriptionAccessMiddleware } from './services/subscription-access';
 export { getServerPort, getLocalIP, getAllLocalIPs } from './server-state';
 
 let server: http.Server | null = null;
@@ -269,6 +270,7 @@ export function startServer(): Promise<void> {
       next();
     });
     app.use('/api', databaseMaintenanceMiddleware);
+    app.use(subscriptionAccessMiddleware);
 
     // ── Global API rate limiting ───────────────────────────────────────
     // Protect all API routes with express-rate-limit and LAN bypass.

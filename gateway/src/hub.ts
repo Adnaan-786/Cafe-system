@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Subscription } from '../../shared/subscription';
 import type { WebSocket } from 'ws';
 import {
   GATEWAY_LIMITS,
@@ -89,7 +90,14 @@ export class Hub {
   private readonly connections = new Map<string, Connection>();
   private readonly replicas = new Map<string, Replica>();
 
-  constructor(private readonly clock: () => number = Date.now) {}
+  constructor(
+    private readonly clock: () => number = Date.now,
+    private readonly subscriptionFor: (storeId: string) => Subscription | null = () => null,
+  ) {}
+
+  refreshSubscription(storeId: string): void {
+    this.connections.get(storeId)?.socket.close(4000, 'subscription_updated');
+  }
 
   replica(storeId: string): Replica {
     let replica = this.replicas.get(storeId);
@@ -227,6 +235,7 @@ export class Hub {
           domain: connection.domain,
           resync: replica.menu === null || hello.menu_version !== replica.menuVersion,
           server_time: new Date(this.clock()).toISOString(),
+          subscription: this.subscriptionFor(connection.storeId),
         };
         return replyOk(request.id, reply);
       }
